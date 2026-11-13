@@ -20,6 +20,7 @@ private slots:
         QTemporaryDir dir;
         QQuickStyle::setStyle("Material");
         Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend(dir.filePath("levelup.db"));
 

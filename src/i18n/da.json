@@ -11,8 +11,8 @@
   "Tag quests with #skill to level skills": "Mærk missioner med #skill for at træne færdigheder",
   "Active Quests": "Aktive missioner",
   "%n quests": {
-    "one": "%1 mission",
-    "other": "%1 missioner"
+    "one": "%n mission",
+    "other": "%n missioner"
   },
   "Complete": "Fuldfør",
   "Undo": "Fortryd",

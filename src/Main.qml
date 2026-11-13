@@ -622,7 +622,7 @@ ApplicationWindow {
                                 id: countLabel
                                 anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: qsTr("%n quests", "", backend.taskCount).arg(win.fmtInt(backend.taskCount))
+                                text: (translator.language, qsTr("%n quests", "", backend.taskCount))
                                 color: theme.accent
                                 font.pixelSize: 12
                                 font.bold: true

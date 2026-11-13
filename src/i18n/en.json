@@ -1,6 +1,6 @@
 {
   "%n quests": {
-    "one": "%1 quest",
-    "other": "%1 quests"
+    "one": "%n quest",
+    "other": "%n quests"
   }
 }

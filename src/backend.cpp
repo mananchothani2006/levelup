@@ -539,12 +539,16 @@ void Backend::refresh() {
             const QString deadlineIso = q.value(5).toString();
 
             QStringList taskSkills;
+            bool hasNovelSkill = false;
             QSqlQuery sq(db);
-            sq.prepare("SELECT s.name FROM skills s JOIN task_skills ts ON s.id = ts.skill_id WHERE ts.task_id = ? ORDER BY s.name");
+            sq.prepare("SELECT s.name, s.xp FROM skills s JOIN task_skills ts ON s.id = ts.skill_id WHERE ts.task_id = ? ORDER BY s.name");
             sq.addBindValue(taskId);
             if (sq.exec()) {
-                while (sq.next())
+                while (sq.next()) {
                     taskSkills.append("#" + sq.value(0).toString());
+                    if (sq.value(1).toInt() == 0)
+                        hasNovelSkill = true;
+                }
             }
 
             int previewXp = calculateTaskXp(difficulty, mins, completedToday, mods);
@@ -560,6 +564,9 @@ void Backend::refresh() {
             }
             if (m_comebackActive) {
                 previewXp = static_cast<int>(std::round(previewXp * mods.comebackMultiplier));
+            }
+            if (hasNovelSkill) {
+                previewXp = static_cast<int>(std::round(previewXp * (1.0 + mods.noveltyBonusPct / 100.0)));
             }
 
             QVariantMap item;
@@ -644,8 +651,13 @@ bool Backend::addTask(const QString &rawSpec) {
         }
     }
 
-    m_selectedIndex = 0;
     refresh();
+    for (int i = 0; i < m_tasks.size(); ++i) {
+        if (m_tasks.at(i).toMap().value("id").toInt() == taskId) {
+            setSelectedIndex(i);
+            break;
+        }
+    }
     if (!parsed.deadline.isEmpty()) {
         setStatusMessage(tr("Added quest #%1: %2 (Due %3)").arg(taskId).arg(parsed.title).arg(formatDeadlineLabel(parsed.deadline)));
     } else {
@@ -968,6 +980,17 @@ bool Backend::undoLastEvent() {
     dq.prepare("DELETE FROM xp_events WHERE id = ?");
     dq.addBindValue(eventId);
     dq.exec();
+
+    // If no completed tasks remain today, remove today's 'active' day_state entry
+    QSqlQuery cq(db);
+    if (cq.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = date('now')") && cq.next()) {
+        if (cq.value(0).toInt() == 0) {
+            QSqlQuery rdq(db);
+            rdq.prepare("DELETE FROM day_state WHERE day = ? AND kind = 'active'");
+            rdq.addBindValue(QDate::currentDate().toString(Qt::ISODate));
+            rdq.exec();
+        }
+    }
 
     db.commit();
     refresh();

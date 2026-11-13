@@ -425,6 +425,165 @@ private slots:
         QCOMPARE(backend.skills().first().toMap().value("xp").toInt(), 0);
     }
 
+    void dhyanaSessionLifecycleAndPauseExclusion()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        QVERIFY(backend.addTask("Deep focus quest @academics !hard ~30m"));
+        const int taskId = backend.tasks().first().toMap().value("id").toInt();
+
+        // Start quest session
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.dhyanaActive());
+        QVERIFY(!backend.dhyanaPaused());
+        QCOMPARE(backend.dhyanaTaskId(), taskId);
+        QCOMPARE(backend.dhyanaMode(), QString("timed"));
+        QCOMPARE(backend.dhyanaTargetSecs(), 1800);
+
+        // Pause and resume
+        QVERIFY(backend.togglePauseSession());
+        QVERIFY(backend.dhyanaPaused());
+        QVERIFY(backend.togglePauseSession());
+        QVERIFY(!backend.dhyanaPaused());
+
+        // Backdate session start by 2400s and insert a 300s pause -> 2100s active (overtime on 1800s target!)
+        const int sessionId = backend.dhyanaSessionId();
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "dhyana_backdate");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE dhyana_sessions SET started_at = ? WHERE id = ?");
+            q.addBindValue(now - 2400);
+            q.addBindValue(sessionId);
+            QVERIFY(q.exec());
+
+            q.prepare("INSERT INTO dhyana_pauses (session_id, paused_at, resumed_at) VALUES (?, ?, ?)");
+            q.addBindValue(sessionId);
+            q.addBindValue(now - 1000);
+            q.addBindValue(now - 700); // 300s paused
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("dhyana_backdate");
+
+        backend.refresh();
+        QVERIFY(backend.dhyanaElapsedSecs() >= 2099 && backend.dhyanaElapsedSecs() <= 2102);
+        QVERIFY(backend.dhyanaOvertime());
+        QVERIFY(backend.dhyanaFormattedTime().startsWith("+05:"));
+
+        // Stop session with explicit 1200s (20m) and verify task tracked_secs and recentSessions ledger
+        QVERIFY(backend.stopSession(taskId, 1200));
+        QVERIFY(!backend.dhyanaActive());
+        QCOMPARE(backend.tasks().first().toMap().value("trackedSecs").toInt(), 1200);
+        QCOMPARE(backend.tasks().first().toMap().value("trackedLabel").toString(), QString("20m"));
+        QCOMPARE(backend.recentSessions().size(), 1);
+        QCOMPARE(backend.recentSessions().first().toMap().value("activeSecs").toInt(), 1200);
+    }
+
+    void effectiveTimeFocusPromptAndXpScaling()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        // 1. Add a 20m quest; log 25m (1500s <= 1.5x of 1200s = 1800s) -> no focus prompt needed
+        QVERIFY(backend.addTask("Write unit tests @work !med ~20m"));
+        const int id1 = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(id1));
+        QVERIFY(backend.stopSession(id1, 1500));
+        QVERIFY(!backend.needsFocusPrompt(id1));
+
+        // Log another 10m (total 2100s = 35m > 1800s) -> needsFocusPrompt is now true!
+        QVERIFY(backend.startQuestSession(id1));
+        QVERIFY(backend.stopSession(id1, 600));
+        QVERIFY(backend.needsFocusPrompt(id1));
+        QVERIFY(backend.deleteTask(id1));
+
+        // 2. Compare XP scaling across Focus Rating choices on a 60m tracked quest:
+        //    - Drifted (50% waste on 60m tracked -> 30m effective -> 35 XP)
+        QVERIFY(backend.addTask("Drifted quest @personal !med ~30m"));
+        const int driftedId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(driftedId));
+        QVERIFY(backend.stopSession(driftedId, 3600)); // 60m tracked
+        QVERIFY(backend.completeTaskWithFocus(driftedId, "waste_pct", 50.0));
+        QCOMPARE(backend.totalXp(), 35); // 30m effective -> 35 XP
+        QVERIFY(backend.undoLastEvent());
+        QVERIFY(backend.deleteTask(driftedId));
+
+        //    - Focused (0% waste on 60m tracked -> 60m effective -> floor(35 * sqrt(60/30)) = 49 XP)
+        QVERIFY(backend.addTask("Focused quest @personal !med ~30m"));
+        const int focusedId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(focusedId));
+        QVERIFY(backend.stopSession(focusedId, 3600)); // 60m tracked
+        QVERIFY(backend.completeTaskWithFocus(focusedId, "tracked", 0.0));
+        QCOMPARE(backend.totalXp(), 49);
+        QVERIFY(backend.undoLastEvent());
+        QVERIFY(backend.deleteTask(focusedId));
+
+        //    - Manual override (90m effective -> floor(35 * sqrt(90/30)) = 60 XP)
+        QVERIFY(backend.addTask("Manual quest @personal !med ~30m"));
+        const int manualId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.completeTaskWithFocus(manualId, "manual", 90.0));
+        QCOMPARE(backend.totalXp(), 60);
+    }
+
+    void suggestedMinutesMedianAndFallbackChain()
+    {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("levelup.db"));
+
+        // Fewer than 3 samples -> returns 0
+        QCOMPARE(backend.suggestedMinutesFor(1, "hard"), 0);
+
+        // Complete 3 @academics !hard quests with effective durations 40m, 50m, and 120m (outlier)
+        const QList<int> durations = {40, 50, 120};
+        for (int i = 0; i < durations.size(); ++i) {
+            QVERIFY(backend.addTask(QString("Problem set %1 @academics !hard ~30m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.completeTaskWithFocus(tid, "manual", durations.at(i)));
+        }
+
+        // Tier 1: (category=1, difficulty='hard') median of {40, 50, 120} is 50 (resistant to 120m outlier!)
+        QCOMPARE(backend.suggestedMinutesFor(1, "hard"), 50);
+
+        // Tier 2 fallback: (category=1, difficulty='easy') has 0 samples, so it falls back to category=1 median (50)
+        QCOMPARE(backend.suggestedMinutesFor(1, "easy"), 50);
+
+        // Unrelated category (Work = 2) still has < 3 samples -> 0
+        QCOMPARE(backend.suggestedMinutesFor(2, "hard"), 0);
+
+        // Verify suggestionHintForInput surfaces the median and sample count
+        const QString hint = backend.suggestionHintForInput("Study compilers @academics !hard");
+        QVERIFY(hint.contains("~50m"));
+        QVERIFY(hint.contains("median of 3"));
+
+        // Verify QML ghost autocomplete and Tab completion use the suggested ~50m
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().first();
+        QVariant ghost;
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost),
+                                          Q_ARG(QVariant, "Study compilers @academics !hard")));
+        QCOMPARE(ghost.toString(), QString(" ~50m (suggested) | ~15m | ~30m | ~45m | ~1h"));
+
+        QObject *taskInput = win->findChild<QObject *>("taskInput");
+        QVERIFY(taskInput != nullptr);
+        taskInput->setProperty("text", "Study compilers @academics !hard ");
+        QVERIFY(QMetaObject::invokeMethod(win, "applyTabCompletion"));
+        QCOMPARE(taskInput->property("text").toString(), QString("Study compilers @academics !hard ~50m"));
+    }
+
     void deleteQuestAndSelectionNavigation()
     {
         QTemporaryDir dir;

@@ -18,7 +18,9 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     property bool helpVisible: false
-    readonly property bool inputFocused: taskInput.activeFocus
+    property bool dhyanaVisible: false
+    property int focusPromptTaskId: -1
+    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus
 
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
@@ -28,6 +30,23 @@ ApplicationWindow {
     function fmtInt(val) {
         void translator.language;
         return Number(val).toLocaleString(Qt.locale(), 'f', 0);
+    }
+
+    function requestCompleteTask(taskId) {
+        if (taskId <= 0)
+            return;
+        if (backend.needsFocusPrompt(taskId)) {
+            win.focusPromptTaskId = taskId;
+            customMinutesInput.text = "";
+        } else {
+            backend.completeTask(taskId);
+        }
+    }
+
+    function requestCompleteSelected() {
+        if (backend.selectedIndex >= 0 && backend.selectedIndex < backend.tasks.length) {
+            requestCompleteTask(backend.tasks[backend.selectedIndex].id);
+        }
     }
 
     function submitTask() {
@@ -52,6 +71,8 @@ ApplicationWindow {
         let hasTime = false;
         let hasDeadline = false;
         let hasSkill = false;
+        let categoryId = 4;
+        let difficulty = "med";
 
         function checkToken(tok, isCompleteWord) {
             const lower = tok.toLowerCase();
@@ -60,11 +81,20 @@ ApplicationWindow {
                 if (c === "academics" || c === "academic" || c === "work" || c === "health" ||
                     c === "personal" || c === "self-growth" || c === "selfgrowth" || c === "growth" || isCompleteWord) {
                     hasCategory = true;
+                    if (c === "academics" || c === "academic") categoryId = 1;
+                    else if (c === "work") categoryId = 2;
+                    else if (c === "health") categoryId = 3;
+                    else if (c === "personal") categoryId = 4;
+                    else if (c === "self-growth" || c === "selfgrowth" || c === "growth") categoryId = 5;
                 }
             } else if (lower.startsWith("!") && lower.length > 1) {
                 const d = lower.slice(1);
                 if (d === "easy" || d === "med" || d === "medium" || d === "hard" || d === "epic" || isCompleteWord) {
                     hasDifficulty = true;
+                    if (d === "easy") difficulty = "easy";
+                    else if (d === "med" || d === "medium") difficulty = "med";
+                    else if (d === "hard") difficulty = "hard";
+                    else if (d === "epic") difficulty = "epic";
                 }
             } else if (lower.startsWith("~") && lower.length > 1) {
                 const t = lower.slice(1);
@@ -97,7 +127,9 @@ ApplicationWindow {
             hasDifficulty: hasDifficulty,
             hasTime: hasTime,
             hasDeadline: hasDeadline,
-            hasSkill: hasSkill
+            hasSkill: hasSkill,
+            categoryId: categoryId,
+            difficulty: difficulty
         };
     }
 
@@ -204,6 +236,10 @@ ApplicationWindow {
             return sep + "!easy | !med | !hard | !epic";
         }
         if (!state.hasTime) {
+            const suggested = backend.suggestedMinutesFor(state.categoryId, state.difficulty);
+            if (suggested > 0) {
+                return sep + "~" + suggested + "m (suggested) | ~15m | ~30m | ~45m | ~1h";
+            }
             return sep + "~15m | ~30m | ~45m | ~1h | ~90m";
         }
         if (!state.hasDeadline) {
@@ -279,7 +315,8 @@ ApplicationWindow {
         } else if (!state.hasDifficulty) {
             taskInput.text = raw + sep + "!med";
         } else if (!state.hasTime) {
-            taskInput.text = raw + sep + "~30m";
+            const suggested = backend.suggestedMinutesFor(state.categoryId, state.difficulty);
+            taskInput.text = raw + sep + (suggested > 0 ? ("~" + suggested + "m") : "~30m");
         } else if (!state.hasDeadline) {
             taskInput.text = raw + sep + "^today";
         } else if (!state.hasSkill) {
@@ -291,60 +328,113 @@ ApplicationWindow {
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused
+        enabled: !win.inputFocused && win.focusPromptTaskId < 0
         onActivated: win.helpVisible = !win.helpVisible
     }
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (win.helpVisible) {
+            if (win.focusPromptTaskId > 0) {
+                win.focusPromptTaskId = -1;
+            } else if (win.dhyanaVisible) {
+                win.dhyanaVisible = false;
+            } else if (win.helpVisible) {
                 win.helpVisible = false;
             } else if (win.inputFocused) {
                 taskInput.focus = false;
+                customMinutesInput.focus = false;
             }
         }
     }
     Shortcut {
+        sequence: "1"
+        context: Qt.ApplicationShortcut
+        enabled: win.focusPromptTaskId > 0 && !win.inputFocused
+        onActivated: {
+            const tid = win.focusPromptTaskId;
+            win.focusPromptTaskId = -1;
+            backend.completeTaskWithFocus(tid, "tracked", 0);
+        }
+    }
+    Shortcut {
+        sequence: "2"
+        context: Qt.ApplicationShortcut
+        enabled: win.focusPromptTaskId > 0 && !win.inputFocused
+        onActivated: {
+            const tid = win.focusPromptTaskId;
+            win.focusPromptTaskId = -1;
+            backend.completeTaskWithFocus(tid, "waste_pct", 25);
+        }
+    }
+    Shortcut {
+        sequence: "3"
+        context: Qt.ApplicationShortcut
+        enabled: win.focusPromptTaskId > 0 && !win.inputFocused
+        onActivated: {
+            const tid = win.focusPromptTaskId;
+            win.focusPromptTaskId = -1;
+            backend.completeTaskWithFocus(tid, "waste_pct", 50);
+        }
+    }
+    Shortcut {
+        sequence: "Return"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        onActivated: backend.startSelectedQuestSession()
+    }
+    Shortcut {
+        sequence: "P"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0
+        onActivated: backend.togglePauseSession()
+    }
+    Shortcut {
+        sequence: "F"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0
+        onActivated: win.dhyanaVisible = !win.dhyanaVisible
+    }
+    Shortcut {
         sequence: "Q"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: Qt.quit()
     }
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
-        onActivated: backend.completeSelectedTask()
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        onActivated: win.requestCompleteSelected()
     }
     Shortcut {
         sequence: "C"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
-        onActivated: backend.completeSelectedTask()
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        onActivated: win.requestCompleteSelected()
     }
     Shortcut {
         sequence: "A"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: taskInput.forceActiveFocus()
     }
     Shortcut {
         sequence: "/"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: taskInput.forceActiveFocus()
     }
     Shortcut {
         sequence: "D"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.deleteSelectedTask()
     }
     Shortcut {
         sequence: "Delete"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.deleteSelectedTask()
     }
     Shortcut {
@@ -355,43 +445,43 @@ ApplicationWindow {
     Shortcut {
         sequence: "U"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.undoLastEvent()
     }
     Shortcut {
         sequence: "Shift+R"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.toggleRestDay()
     }
     Shortcut {
         sequence: "R"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.refresh()
     }
     Shortcut {
         sequence: "Down"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectNext()
     }
     Shortcut {
         sequence: "J"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectNext()
     }
     Shortcut {
         sequence: "Up"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectPrevious()
     }
     Shortcut {
         sequence: "K"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectPrevious()
     }
 
@@ -682,9 +772,19 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            text: backend.dhyanaActive
+                                  ? (backend.dhyanaPaused
+                                     ? ("⏸ " + backend.dhyanaFormattedTime)
+                                     : ("● " + backend.dhyanaFormattedTime))
+                                  : qsTr("Dhyana")
+                            onClicked: win.dhyanaVisible = !win.dhyanaVisible
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
                             text: qsTr("Complete")
                             enabled: backend.selectedIndex >= 0
-                            onClicked: backend.completeSelectedTask()
+                            onClicked: win.requestCompleteSelected()
                         }
 
                         Button {
@@ -775,18 +875,23 @@ ApplicationWindow {
                         }
                     }
 
-                    // Syntax Quick Hint Bar
+                    // Syntax Quick Hint Bar (or Historical Suggested Time Hint)
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
+
+                        readonly property string historyHint: backend.suggestionHintForInput(taskInput.text)
 
                         Text {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            text: qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^tomorrow ^fri ^3d  •  #skill")
-                            color: "#767682"
+                            text: parent.historyHint.length > 0
+                                  ? ("⏱ " + parent.historyHint + "  •  " + qsTr("Press Tab to use suggested time"))
+                                  : qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^tomorrow ^fri ^3d  •  #skill")
+                            color: parent.historyHint.length > 0 ? theme.accent : "#767682"
                             font.pixelSize: 11
+                            font.bold: parent.historyHint.length > 0
                         }
                     }
 
@@ -825,7 +930,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         preventStealing: true
                                         onClicked: backend.selectedIndex = index
-                                        onDoubleClicked: backend.completeTask(modelData.id)
+                                        onDoubleClicked: win.requestCompleteTask(modelData.id)
                                     }
 
                                     RowLayout {
@@ -857,7 +962,7 @@ ApplicationWindow {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 preventStealing: true
-                                                onClicked: backend.completeTask(modelData.id)
+                                                onClicked: win.requestCompleteTask(modelData.id)
                                             }
                                         }
 
@@ -915,6 +1020,27 @@ ApplicationWindow {
                                                     text: qsTr("%1m").arg(win.fmtInt(modelData.estimatedMinutes))
                                                     color: "#9a9aa6"
                                                     font.pixelSize: 12
+                                                }
+
+                                                Text {
+                                                    visible: modelData.isTiming || (modelData.trackedLabel || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: "•"
+                                                    color: "#585864"
+                                                    font.pixelSize: 12
+                                                }
+
+                                                Text {
+                                                    visible: modelData.isTiming || (modelData.trackedLabel || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.isTiming
+                                                          ? ((backend.dhyanaPaused ? "⏸ " : "● ") + backend.dhyanaFormattedTime)
+                                                          : ("⏱ " + (modelData.trackedLabel || ""))
+                                                    color: modelData.isTiming
+                                                           ? (backend.dhyanaOvertime ? "#ffaa5c" : theme.accent)
+                                                           : "#b4b4c0"
+                                                    font.pixelSize: 12
+                                                    font.bold: modelData.isTiming
                                                 }
 
                                                 Text {
@@ -1067,6 +1193,34 @@ ApplicationWindow {
                         }
                     }
 
+                    // Active Dhyana Session Pill
+                    Rectangle {
+                        visible: backend.dhyanaActive
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: dhyanaPillText.implicitWidth + 14
+                        color: "#22222c"
+                        radius: Math.min(4, theme.radius)
+                        border.color: backend.dhyanaOvertime ? "#ffaa5c" : theme.accent
+                        border.width: 1
+
+                        Text {
+                            id: dhyanaPillText
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: (backend.dhyanaPaused ? "⏸ " : "● ")
+                                  + backend.dhyanaTaskTitle + "  " + backend.dhyanaFormattedTime
+                            color: backend.dhyanaOvertime ? "#ffaa5c" : theme.accent
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.togglePauseSession()
+                        }
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
@@ -1082,9 +1236,344 @@ ApplicationWindow {
                         Layout.maximumWidth: parent.width * 0.54
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        text: qsTr("A Add  •  Space Complete  •  Shift+R Rest  •  D Delete  •  Ctrl+Z Undo  •  ? Help  •  Q Quit")
+                        text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  F Dhyana  •  Shift+R Rest  •  D Delete  •  ? Help")
                         color: "#767682"
                         font.pixelSize: 12
+                    }
+                }
+            }
+        }
+
+        // Dhyana Time Ledger & Stopwatch Overlay
+        Rectangle {
+            anchors.fill: parent
+            visible: win.dhyanaVisible
+            color: "#cc09090c"
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.dhyanaVisible = false
+            }
+
+            Rectangle {
+                width: Math.min(620, parent.width - 48)
+                height: Math.min(dhyanaLayout.implicitHeight + 48, parent.height - 32)
+                anchors.centerIn: parent
+                color: "#18181e"
+                radius: theme.radius
+                border.color: theme.accent
+                border.width: 1
+                clip: true
+
+                MouseArea {
+                    anchors.fill: parent
+                }
+
+                ColumnLayout {
+                    id: dhyanaLayout
+                    anchors.fill: parent
+                    anchors.margins: 24
+                    spacing: 14
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: qsTr("Dhyana — Focus & Time Ledger")
+                            color: "#f4f4f6"
+                            font.pixelSize: 18
+                            font.bold: true
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Close")
+                            onClicked: win.dhyanaVisible = false
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 96
+                        color: "#1e1e26"
+                        radius: Math.min(4, theme.radius)
+                        border.color: backend.dhyanaActive ? (backend.dhyanaOvertime ? "#ffaa5c" : theme.accent) : "#2c2c38"
+                        border.width: 1
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                textFormat: Text.PlainText
+                                text: backend.dhyanaFormattedTime
+                                color: backend.dhyanaOvertime ? "#ffaa5c" : "#f4f4f6"
+                                font.pixelSize: 32
+                                font.bold: true
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                textFormat: Text.PlainText
+                                text: backend.dhyanaActive
+                                      ? ((backend.dhyanaPaused ? qsTr("PAUSED · ") : (backend.dhyanaOvertime ? qsTr("OVERTIME · ") : qsTr("ACTIVE · ")))
+                                         + backend.dhyanaTaskTitle)
+                                      : qsTr("No active session — press Enter on a quest or start below")
+                                color: backend.dhyanaActive ? theme.accent : "#8e8e98"
+                                font.pixelSize: 12
+                                font.bold: backend.dhyanaActive
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Focus Selected Quest")
+                            enabled: backend.selectedIndex >= 0
+                            onClicked: backend.startSelectedQuestSession()
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("25m Timed")
+                            onClicked: backend.startScreenSession("timed", 25, -1)
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("50m Timed")
+                            onClicked: backend.startScreenSession("timed", 50, -1)
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Endless")
+                            onClicked: backend.startScreenSession("endless", 0, -1)
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: backend.dhyanaPaused ? qsTr("Resume") : qsTr("Pause")
+                            enabled: backend.dhyanaActive
+                            onClicked: backend.togglePauseSession()
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Stop")
+                            enabled: backend.dhyanaActive
+                            onClicked: backend.stopSession()
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("RECENT DHYANA LEDGER")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.2
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: backend.recentSessions
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                color: "#1c1c22"
+                                radius: Math.min(4, theme.radius)
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 8
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        text: modelData.taskTitle
+                                        color: "#d4d4dc"
+                                        font.pixelSize: 12
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.mode
+                                        color: "#767682"
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.durationLabel
+                                        color: theme.accent
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: backend.recentSessions.length === 0
+                            textFormat: Text.PlainText
+                            text: qsTr("No completed Dhyana sessions yet")
+                            color: "#585864"
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1-Key Focus Rating Prompt (shown only when tracked time > 1.5x estimate)
+        Rectangle {
+            anchors.fill: parent
+            visible: win.focusPromptTaskId > 0
+            color: "#cc09090c"
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.focusPromptTaskId = -1
+            }
+
+            Rectangle {
+                width: Math.min(540, parent.width - 48)
+                height: Math.min(focusPromptLayout.implicitHeight + 48, parent.height - 32)
+                anchors.centerIn: parent
+                color: "#18181e"
+                radius: theme.radius
+                border.color: theme.accent
+                border.width: 1
+                clip: true
+
+                MouseArea {
+                    anchors.fill: parent
+                }
+
+                ColumnLayout {
+                    id: focusPromptLayout
+                    anchors.fill: parent
+                    anchors.margins: 24
+                    spacing: 14
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: qsTr("Dhyana Focus Check — Tracked time exceeded 1.5× estimate")
+                        color: "#f4f4f6"
+                        font.pixelSize: 17
+                        font.bold: true
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: qsTr("How focused was this session? Effective time scales your XP and future time suggestions:")
+                        color: "#b4b4c0"
+                        font.pixelSize: 13
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Button {
+                            Layout.fillWidth: true
+                            focusPolicy: Qt.NoFocus
+                            highlighted: true
+                            text: qsTr("[1] Focused (0% waste)")
+                            onClicked: {
+                                const tid = win.focusPromptTaskId;
+                                win.focusPromptTaskId = -1;
+                                backend.completeTaskWithFocus(tid, "tracked", 0);
+                            }
+                        }
+
+                        Button {
+                            Layout.fillWidth: true
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("[2] Mixed (25% waste)")
+                            onClicked: {
+                                const tid = win.focusPromptTaskId;
+                                win.focusPromptTaskId = -1;
+                                backend.completeTaskWithFocus(tid, "waste_pct", 25);
+                            }
+                        }
+
+                        Button {
+                            Layout.fillWidth: true
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("[3] Drifted (50% waste)")
+                            onClicked: {
+                                const tid = win.focusPromptTaskId;
+                                win.focusPromptTaskId = -1;
+                                backend.completeTaskWithFocus(tid, "waste_pct", 50);
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 38
+                            color: "#16161a"
+                            radius: Math.min(4, theme.radius)
+                            border.color: customMinutesInput.activeFocus ? theme.accent : "#272730"
+                            border.width: 1
+
+                            TextInput {
+                                id: customMinutesInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: "#f4f4f6"
+                                font.pixelSize: 13
+                                clip: true
+
+                                Keys.onReturnPressed: {
+                                    const mins = parseInt(customMinutesInput.text.trim(), 10);
+                                    if (mins > 0 && win.focusPromptTaskId > 0) {
+                                        const tid = win.focusPromptTaskId;
+                                        win.focusPromptTaskId = -1;
+                                        customMinutesInput.focus = false;
+                                        backend.completeTaskWithFocus(tid, "manual", mins);
+                                    }
+                                }
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: customMinutesInput.text.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("Or type effective minutes (e.g. 40) and press Enter...")
+                                color: "#6c6c7a"
+                                font.pixelSize: 13
+                            }
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Cancel")
+                            onClicked: win.focusPromptTaskId = -1
+                        }
                     }
                 }
             }
@@ -1150,6 +1639,12 @@ ApplicationWindow {
 
                         Text { textFormat: Text.PlainText; text: "Tab"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, ^deadline, #skill"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "Enter"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Start or pause/resume Dhyana focus timer on selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "P / F"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Pause/resume active timer (P) or open Dhyana Time Ledger (F)"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Space / C"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }

@@ -27,21 +27,35 @@ int runCli(const QStringList &args) {
     if (cmd == "status") {
         if (jsonMode) {
             QJsonObject obj = QJsonObject::fromVariantMap(backend.statusJson());
-            obj["text"] = QString("LVL %1 [%2] %3% · %4/7d")
-                              .arg(backend.level())
-                              .arg(backend.rank())
-                              .arg(backend.xpPercentage())
-                              .arg(backend.rhythmDays());
+            QString text = QString("LVL %1 [%2] %3% · %4/7d")
+                               .arg(backend.level())
+                               .arg(backend.rank())
+                               .arg(backend.xpPercentage())
+                               .arg(backend.rhythmDays());
+            if (backend.dhyanaActive()) {
+                text += QString(" · %1 %2")
+                            .arg(backend.dhyanaPaused() ? "⏸" : "●")
+                            .arg(backend.dhyanaFormattedTime());
+            }
+            obj["text"] = text;
             out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
         } else {
-            out << QString("LEVEL %1 | RANK %2 | XP %3 / %4 (%5%) | RHYTHM %6/7%7\n")
+            QString dhyanaStr;
+            if (backend.dhyanaActive()) {
+                dhyanaStr = QString(" | DHYANA %1 %2 (%3)")
+                                .arg(backend.dhyanaPaused() ? "PAUSED" : "ACTIVE")
+                                .arg(backend.dhyanaFormattedTime())
+                                .arg(backend.dhyanaTaskTitle());
+            }
+            out << QString("LEVEL %1 | RANK %2 | XP %3 / %4 (%5%) | RHYTHM %6/7%7%8\n")
                        .arg(backend.level())
                        .arg(backend.rank())
                        .arg(backend.totalXp())
                        .arg(backend.requiredXp())
                        .arg(backend.xpPercentage())
                        .arg(backend.rhythmDays())
-                       .arg(backend.todayIsRest() ? " [REST]" : (backend.comebackActive() ? " [COMEBACK]" : ""));
+                       .arg(backend.todayIsRest() ? " [REST]" : (backend.comebackActive() ? " [COMEBACK]" : ""))
+                       .arg(dhyanaStr);
         }
         return 0;
     }
@@ -54,14 +68,81 @@ int runCli(const QStringList &args) {
             for (const QVariant &v : tasks) {
                 const QVariantMap t = v.toMap();
                 const QString due = t.value("deadlineLabel").toString();
-                out << QString("#%1 | %2 | %3 | [%4] | %5m%6 | +%7 XP\n")
+                const QString tracked = t.value("trackedLabel").toString();
+                out << QString("#%1 | %2 | %3 | [%4] | %5m%6%7 | +%8 XP\n")
                            .arg(t.value("id").toInt())
                            .arg(t.value("title").toString())
                            .arg(t.value("categoryName").toString())
                            .arg(t.value("difficulty").toString())
                            .arg(t.value("estimatedMinutes").toInt())
+                           .arg(tracked.isEmpty() ? "" : QString(" (%1 tracked)").arg(tracked))
                            .arg(due.isEmpty() ? "" : QString(" | %1").arg(due))
                            .arg(t.value("xpReward").toInt());
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "focus" || cmd == "dhyana") {
+        QString sub = "status";
+        int argInt = -1;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            if (sub == "status") {
+                sub = args.at(i).toLower();
+            } else if (argInt < 0) {
+                bool ok = false;
+                const int parsed = args.at(i).toInt(&ok);
+                if (ok) argInt = parsed;
+            }
+        }
+
+        bool ok = true;
+        if (sub == "start") {
+            if (argInt > 0)
+                ok = backend.startQuestSession(argInt);
+            else
+                ok = backend.startScreenSession("endless", 0, -1);
+        } else if (sub == "timed") {
+            ok = backend.startScreenSession("timed", argInt > 0 ? argInt : 25, -1);
+        } else if (sub == "pause" || sub == "resume") {
+            ok = backend.togglePauseSession();
+        } else if (sub == "stop") {
+            ok = backend.stopSession(argInt);
+        } else if (sub != "status") {
+            bool isTaskId = false;
+            const int directId = sub.toInt(&isTaskId);
+            if (isTaskId && directId > 0)
+                ok = backend.startQuestSession(directId);
+            else
+                ok = false;
+        }
+
+        if (!ok) {
+            err << "Dhyana command failed\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["active"] = backend.dhyanaActive();
+            obj["paused"] = backend.dhyanaPaused();
+            obj["task_id"] = backend.dhyanaTaskId();
+            obj["task_title"] = backend.dhyanaTaskTitle();
+            obj["time"] = backend.dhyanaFormattedTime();
+            obj["message"] = backend.statusMessage();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            if (!backend.statusMessage().isEmpty()) {
+                out << backend.statusMessage() << "\n";
+            } else if (backend.dhyanaActive()) {
+                out << QString("DHYANA %1: %2 (%3)\n")
+                           .arg(backend.dhyanaPaused() ? "PAUSED" : "ACTIVE")
+                           .arg(backend.dhyanaFormattedTime())
+                           .arg(backend.dhyanaTaskTitle());
+            } else {
+                out << "Dhyana is idle\n";
             }
         }
         return 0;

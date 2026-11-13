@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -47,6 +48,19 @@ class Backend : public QObject {
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
 
+    // Phase 1B: Dhyana session state
+    Q_PROPERTY(bool dhyanaActive READ dhyanaActive NOTIFY dhyanaChanged)
+    Q_PROPERTY(bool dhyanaPaused READ dhyanaPaused NOTIFY dhyanaChanged)
+    Q_PROPERTY(int dhyanaSessionId READ dhyanaSessionId NOTIFY dhyanaChanged)
+    Q_PROPERTY(int dhyanaTaskId READ dhyanaTaskId NOTIFY dhyanaChanged)
+    Q_PROPERTY(QString dhyanaTaskTitle READ dhyanaTaskTitle NOTIFY dhyanaChanged)
+    Q_PROPERTY(QString dhyanaMode READ dhyanaMode NOTIFY dhyanaChanged)
+    Q_PROPERTY(int dhyanaTargetSecs READ dhyanaTargetSecs NOTIFY dhyanaChanged)
+    Q_PROPERTY(int dhyanaElapsedSecs READ dhyanaElapsedSecs NOTIFY dhyanaChanged)
+    Q_PROPERTY(bool dhyanaOvertime READ dhyanaOvertime NOTIFY dhyanaChanged)
+    Q_PROPERTY(QString dhyanaFormattedTime READ dhyanaFormattedTime NOTIFY dhyanaChanged)
+    Q_PROPERTY(QVariantList recentSessions READ recentSessions NOTIFY stateChanged)
+
 public:
     explicit Backend(const QString &dbPath = {}, QObject *parent = nullptr);
     ~Backend() override;
@@ -68,8 +82,24 @@ public:
     QString statusMessage() const { return m_statusMessage; }
     QString errorMessage() const { return m_errorMessage; }
 
+    // Dhyana getters
+    bool dhyanaActive() const { return m_dhyanaSessionId > 0; }
+    bool dhyanaPaused() const { return m_dhyanaPaused; }
+    int dhyanaSessionId() const { return m_dhyanaSessionId; }
+    int dhyanaTaskId() const { return m_dhyanaTaskId; }
+    QString dhyanaTaskTitle() const { return m_dhyanaTaskTitle; }
+    QString dhyanaMode() const { return m_dhyanaMode; }
+    int dhyanaTargetSecs() const { return m_dhyanaTargetSecs; }
+    int dhyanaElapsedSecs() const { return m_dhyanaElapsedSecs; }
+    bool dhyanaOvertime() const { return m_dhyanaMode == "timed" && m_dhyanaTargetSecs > 0 && m_dhyanaElapsedSecs > m_dhyanaTargetSecs; }
+    QString dhyanaFormattedTime() const;
+    QVariantList recentSessions() const { return m_recentSessions; }
+
     Q_INVOKABLE bool addTask(const QString &rawSpec);
+    Q_INVOKABLE bool needsFocusPrompt(int taskId) const;
+    Q_INVOKABLE bool needsFocusPromptForSelected() const;
     Q_INVOKABLE bool completeTask(int taskId);
+    Q_INVOKABLE bool completeTaskWithFocus(int taskId, const QString &sourceMode, double value = 0.0);
     Q_INVOKABLE bool completeSelectedTask();
     Q_INVOKABLE bool deleteTask(int taskId);
     Q_INVOKABLE bool deleteSelectedTask();
@@ -79,9 +109,21 @@ public:
     Q_INVOKABLE void selectPrevious();
     Q_INVOKABLE void refresh();
 
+    // Dhyana actions
+    Q_INVOKABLE bool startQuestSession(int taskId);
+    Q_INVOKABLE bool startSelectedQuestSession();
+    Q_INVOKABLE bool startScreenSession(const QString &mode, int targetMinutes = 0, int taskId = -1);
+    Q_INVOKABLE bool togglePauseSession();
+    Q_INVOKABLE bool stopSession(int assignTaskId = -1, int overrideSecs = -1);
+
+    // Suggested time queries
+    Q_INVOKABLE int suggestedMinutesFor(int categoryId, const QString &difficulty) const;
+    Q_INVOKABLE QString suggestionHintForInput(const QString &rawInput) const;
+
     static ParsedTask parseTaskString(const QString &rawInput, const QDate &referenceDate = QDate::currentDate());
     static QString parseDeadlineToken(const QString &token, const QDate &referenceDate = QDate::currentDate());
     static QString formatDeadlineLabel(const QString &deadlineIso, const QDate &referenceDate = QDate::currentDate());
+    static QString formatDurationClock(int totalSecs);
     static Modifiers computeModifiers(const QMap<QString, int> &attrs);
     static QString attributeEffectLabel(const QString &attrName, const Modifiers &mods);
     static int calculateXpRequired(int level);
@@ -97,10 +139,13 @@ signals:
     void selectedIndexChanged();
     void statusMessageChanged();
     void errorMessageChanged();
+    void dhyanaChanged();
 
 private:
     bool initDatabase();
     bool runMigrations();
+    void refreshDhyanaState();
+    int computeSessionElapsedSecs(int sessionId, qint64 startedAt, qint64 endedAtOrNow) const;
     void setStatusMessage(const QString &msg);
     void setErrorMessage(const QString &msg);
 
@@ -114,10 +159,22 @@ private:
     QVariantList m_attributes;
     QVariantList m_tasks;
     QVariantList m_skills;
+    QVariantList m_recentSessions;
     int m_rhythmDays = 0;
     bool m_todayIsRest = false;
     bool m_comebackActive = false;
     int m_selectedIndex = -1;
     QString m_statusMessage;
     QString m_errorMessage;
+
+    // Dhyana state
+    QTimer m_dhyanaTick;
+    int m_dhyanaSessionId = -1;
+    int m_dhyanaTaskId = -1;
+    QString m_dhyanaTaskTitle;
+    QString m_dhyanaMode = "endless";
+    int m_dhyanaTargetSecs = 0;
+    qint64 m_dhyanaStartedAt = 0;
+    bool m_dhyanaPaused = false;
+    int m_dhyanaElapsedSecs = 0;
 };

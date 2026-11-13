@@ -35,6 +35,9 @@ ApplicationWindow {
     function requestCompleteTask(taskId) {
         if (taskId <= 0)
             return;
+        if (backend.dhyanaActive && backend.dhyanaTaskId === taskId) {
+            backend.stopSession(taskId);
+        }
         if (backend.needsFocusPrompt(taskId)) {
             win.focusPromptTaskId = taskId;
             customMinutesInput.text = "";
@@ -1359,6 +1362,12 @@ ApplicationWindow {
                             text: backend.dhyanaPaused ? qsTr("Resume") : qsTr("Pause")
                             enabled: backend.dhyanaActive
                             onClicked: backend.togglePauseSession()
+                        }
+                        Button {
+                            visible: backend.dhyanaActive && backend.dhyanaTaskId <= 0 && backend.selectedIndex >= 0
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Stop & Assign")
+                            onClicked: backend.stopSession(backend.tasks[backend.selectedIndex].id)
                         }
                         Button {
                             focusPolicy: Qt.NoFocus

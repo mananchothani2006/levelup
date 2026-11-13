@@ -305,8 +305,13 @@ void Backend::refreshDhyanaState() {
         m_dhyanaElapsedSecs = computeSessionElapsedSecs(
             m_dhyanaSessionId, m_dhyanaStartedAt, QDateTime::currentSecsSinceEpoch());
 
-        if (!m_dhyanaTick.isActive())
-            m_dhyanaTick.start();
+        if (m_dhyanaPaused) {
+            if (m_dhyanaTick.isActive())
+                m_dhyanaTick.stop();
+        } else {
+            if (!m_dhyanaTick.isActive())
+                m_dhyanaTick.start();
+        }
     } else {
         m_dhyanaSessionId = -1;
         m_dhyanaTaskId = -1;
@@ -871,14 +876,15 @@ bool Backend::startQuestSession(int taskId) {
     }
 
     QSqlQuery tq(db);
-    tq.prepare("SELECT title, estimated_minutes FROM tasks WHERE id = ? AND status = 'active'");
+    tq.prepare("SELECT title, estimated_minutes, COALESCE(tracked_secs, 0) FROM tasks WHERE id = ? AND status = 'active'");
     tq.addBindValue(taskId);
     if (!tq.exec() || !tq.next())
         return false;
 
     const QString title = tq.value(0).toString();
     const int estMins = std::max(1, tq.value(1).toInt());
-    const int targetSecs = estMins * 60;
+    const int alreadyTrackedSecs = std::max(0, tq.value(2).toInt());
+    const int targetSecs = std::max(60, (estMins * 60) - alreadyTrackedSecs);
     const qint64 now = QDateTime::currentSecsSinceEpoch();
 
     QSqlQuery q(db);
@@ -893,7 +899,7 @@ bool Backend::startQuestSession(int taskId) {
     }
 
     refresh();
-    setStatusMessage(tr("Dhyana started on \"%1\" (%2m target)").arg(title).arg(estMins));
+    setStatusMessage(tr("Dhyana started on \"%1\" (%2m target)").arg(title).arg((targetSecs + 30) / 60));
     return true;
 }
 
@@ -983,16 +989,19 @@ bool Backend::stopSession(int assignTaskId, int overrideSecs) {
     pq.addBindValue(sessionId);
     pq.exec();
 
+    const int rawElapsed = computeSessionElapsedSecs(sessionId, startedAt, now);
     const int elapsed = (overrideSecs >= 0)
         ? overrideSecs
-        : std::max(1, computeSessionElapsedSecs(sessionId, startedAt, now));
+        : std::max(1, rawElapsed);
     if (overrideSecs >= 0) {
         QSqlQuery delPauses(db);
         delPauses.prepare("DELETE FROM dhyana_pauses WHERE session_id = ?");
         delPauses.addBindValue(sessionId);
         delPauses.exec();
     }
-    const qint64 endedAt = (overrideSecs >= 0) ? (startedAt + overrideSecs) : now;
+    const qint64 endedAt = (overrideSecs >= 0)
+        ? (startedAt + overrideSecs)
+        : (rawElapsed <= 0 ? std::max(now, startedAt + 1) : now);
 
     QSqlQuery sq(db);
     sq.prepare("UPDATE dhyana_sessions SET ended_at = ?, task_id = ? WHERE id = ?");
@@ -1001,17 +1010,26 @@ bool Backend::stopSession(int assignTaskId, int overrideSecs) {
     sq.addBindValue(sessionId);
     sq.exec();
 
-    if (finalTaskId > 0 && elapsed > 0) {
-        QSqlQuery tq(db);
-        tq.prepare("UPDATE tasks SET tracked_secs = COALESCE(tracked_secs, 0) + ? WHERE id = ?");
-        tq.addBindValue(elapsed);
-        tq.addBindValue(finalTaskId);
-        tq.exec();
+    QString loggedTitle = prevTitle;
+    if (finalTaskId > 0) {
+        QSqlQuery titleQ(db);
+        titleQ.prepare("SELECT title FROM tasks WHERE id = ?");
+        titleQ.addBindValue(finalTaskId);
+        if (titleQ.exec() && titleQ.next())
+            loggedTitle = titleQ.value(0).toString();
+
+        if (elapsed > 0) {
+            QSqlQuery tq(db);
+            tq.prepare("UPDATE tasks SET tracked_secs = COALESCE(tracked_secs, 0) + ? WHERE id = ?");
+            tq.addBindValue(elapsed);
+            tq.addBindValue(finalTaskId);
+            tq.exec();
+        }
     }
     db.commit();
 
     refresh();
-    setStatusMessage(tr("Dhyana logged %1 on \"%2\"").arg(formatDurationClock(elapsed), prevTitle));
+    setStatusMessage(tr("Dhyana logged %1 on \"%2\"").arg(formatDurationClock(elapsed), loggedTitle));
     return true;
 }
 
@@ -1029,7 +1047,8 @@ bool Backend::needsFocusPrompt(int taskId) const {
     const int estMins = std::max(1, q.value(0).toInt());
     int totalTrackedSecs = q.value(1).toInt();
     if (m_dhyanaSessionId > 0 && m_dhyanaTaskId == taskId) {
-        totalTrackedSecs += m_dhyanaElapsedSecs;
+        totalTrackedSecs += computeSessionElapsedSecs(
+            m_dhyanaSessionId, m_dhyanaStartedAt, QDateTime::currentSecsSinceEpoch());
     }
 
     const int thresholdSecs = static_cast<int>(std::round(estMins * 60.0 * 1.5));
@@ -1307,6 +1326,14 @@ bool Backend::deleteTask(int taskId) {
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     if (!db.isOpen())
         return false;
+
+    refreshDhyanaState();
+    if (m_dhyanaSessionId > 0 && m_dhyanaTaskId == taskId) {
+        QSqlQuery delSession(db);
+        delSession.prepare("DELETE FROM dhyana_sessions WHERE id = ?");
+        delSession.addBindValue(m_dhyanaSessionId);
+        delSession.exec();
+    }
 
     QSqlQuery q(db);
     q.prepare("DELETE FROM tasks WHERE id = ?");

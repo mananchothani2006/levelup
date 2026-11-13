@@ -584,6 +584,142 @@ private slots:
         QCOMPARE(taskInput->property("text").toString(), QString("Study compilers @academics !hard ~50m"));
     }
 
+    void dhyanaCrashRecoveryAndUnassignedAssignAtStop()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        int sessionId = -1;
+        int taskId = -1;
+
+        {
+            Backend b1(dbFile);
+            QVERIFY(b1.addTask("Target quest for unassigned focus @work !med ~30m"));
+            taskId = b1.tasks().first().toMap().value("id").toInt();
+            QVERIFY(b1.startScreenSession("endless", 0, -1));
+            QVERIFY(b1.dhyanaActive());
+            QCOMPARE(b1.dhyanaTaskId(), -1);
+            sessionId = b1.dhyanaSessionId();
+        }
+
+        // Backdate started_at by 1500s (25m) while Backend is closed
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "crash_recovery_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE dhyana_sessions SET started_at = ? WHERE id = ?");
+            q.addBindValue(QDateTime::currentSecsSinceEpoch() - 1500);
+            q.addBindValue(sessionId);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("crash_recovery_seed");
+
+        // Reopen Backend -> automatically recovers active session from SQLite timestamps
+        Backend b2(dbFile);
+        QVERIFY(b2.dhyanaActive());
+        QCOMPARE(b2.dhyanaSessionId(), sessionId);
+        QCOMPARE(b2.dhyanaMode(), QString("endless"));
+        QVERIFY(b2.dhyanaElapsedSecs() >= 1499);
+        QVERIFY(b2.dhyanaFormattedTime().startsWith("25:"));
+
+        // Assign the unassigned session to taskId at stop
+        QVERIFY(b2.stopSession(taskId));
+        QVERIFY(!b2.dhyanaActive());
+        QVERIFY(b2.tasks().first().toMap().value("trackedSecs").toInt() >= 1499);
+        QVERIFY(b2.statusMessage().contains("Target quest for unassigned focus"));
+    }
+
+    void dhyanaRemainingTargetAndQuestDeletionSafety()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        QVERIFY(backend.addTask("Multi-session quest @academics !med ~30m"));
+        const int taskId = backend.tasks().first().toMap().value("id").toInt();
+
+        // Session 1: log 20m (1200s) on a 30m (1800s) quest
+        QVERIFY(backend.startQuestSession(taskId));
+        QCOMPARE(backend.dhyanaTargetSecs(), 1800);
+        QVERIFY(backend.stopSession(taskId, 1200));
+        QCOMPARE(backend.tasks().first().toMap().value("trackedSecs").toInt(), 1200);
+
+        // Session 2 on the same quest -> targetSecs should be the remaining 10m (600s)!
+        QVERIFY(backend.startQuestSession(taskId));
+        QCOMPARE(backend.dhyanaTargetSecs(), 600);
+
+        // Deleting the quest while its timer is running must cleanly close the timer (not leave an orphan)
+        QVERIFY(backend.deleteTask(taskId));
+        QVERIFY(!backend.dhyanaActive());
+        QCOMPARE(backend.taskCount(), 0);
+    }
+
+    void qmlFocusCheckModalAndOneKeyCompletion()
+    {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("levelup.db"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *win = engine.rootObjects().first();
+
+        // 1. Quest within 1.5x estimate completes immediately in 1 step without opening focusPromptTaskId
+        QVERIFY(backend.addTask("Fast quest @work !med ~20m"));
+        const int fastId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(fastId));
+        QVERIFY(backend.stopSession(fastId, 1200)); // 20m <= 30m (1.5x)
+        QVERIFY(QMetaObject::invokeMethod(win, "requestCompleteSelected"));
+        QCOMPARE(win->property("focusPromptTaskId").toInt(), -1);
+        QCOMPARE(backend.taskCount(), 0);
+        QVERIFY(backend.undoLastEvent());
+        QVERIFY(backend.deleteTask(fastId));
+
+        // 2. Quest exceeding 1.5x estimate opens the 1-Key Focus Check modal (focusPromptTaskId == slowId)
+        QVERIFY(backend.addTask("Overtime quest @personal !med ~20m"));
+        const int slowId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(slowId));
+        QVERIFY(backend.stopSession(slowId, 2400)); // 40m > 30m (1.5x)
+        QVERIFY(QMetaObject::invokeMethod(win, "requestCompleteSelected"));
+        QCOMPARE(win->property("focusPromptTaskId").toInt(), slowId);
+        QCOMPARE(backend.taskCount(), 1); // still active until user picks [1], [2], [3], or manual
+
+        // Selecting [2] Mixed (25% waste on 40m -> 30m effective -> 35 XP)
+        win->setProperty("focusPromptTaskId", -1);
+        QVERIFY(backend.completeTaskWithFocus(slowId, "waste_pct", 25.0));
+        QCOMPARE(backend.taskCount(), 0);
+        QCOMPARE(backend.totalXp(), 35);
+    }
+
+    void undoClearsEffectiveTimeAndRecomputesSuggestions()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(backend.addTask(QString("Backend task %1 @work !hard ~30m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.startQuestSession(tid));
+            QVERIFY(backend.stopSession(tid, 3600)); // 60m tracked
+            QVERIFY(backend.completeTask(tid));
+        }
+
+        // 3 completed samples -> suggestedMinutesFor(2, "hard") is 60m
+        QCOMPARE(backend.suggestedMinutesFor(2, "hard"), 60);
+
+        // Undo the 3rd quest -> effective_secs is cleared, sample count drops to 2 (< 3) -> returns 0
+        QVERIFY(backend.undoLastEvent());
+        QCOMPARE(backend.suggestedMinutesFor(2, "hard"), 0);
+        // Tracked time (3600s = 60m) is preserved on the reopened quest
+        QCOMPARE(backend.tasks().first().toMap().value("trackedSecs").toInt(), 3600);
+    }
+
     void deleteQuestAndSelectionNavigation()
     {
         QTemporaryDir dir;

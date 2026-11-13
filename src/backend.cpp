@@ -1001,7 +1001,7 @@ bool Backend::stopSession(int assignTaskId, int overrideSecs) {
     }
     const qint64 endedAt = (overrideSecs >= 0)
         ? (startedAt + overrideSecs)
-        : (rawElapsed <= 0 ? std::max(now, startedAt + 1) : now);
+        : (rawElapsed <= 0 ? (now + 1) : now);
 
     QSqlQuery sq(db);
     sq.prepare("UPDATE dhyana_sessions SET ended_at = ?, task_id = ? WHERE id = ?");
@@ -1106,7 +1106,7 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
     QString effectiveSource = QStringLiteral("tracked");
     if (sourceMode == "waste_pct") {
         wastePct = std::clamp(value, 0.0, 95.0);
-        const int baseSecs = (trackedSecs > 0) ? trackedSecs : (estimatedMinutes * 60);
+        const int baseSecs = (trackedSecs >= 60) ? trackedSecs : (estimatedMinutes * 60);
         effectiveSecs = std::max(60, static_cast<int>(std::round(baseSecs * (1.0 - wastePct / 100.0))));
         effectiveSource = QStringLiteral("waste_pct");
     } else if (sourceMode == "manual") {
@@ -1117,12 +1117,12 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
         }
         effectiveSource = QStringLiteral("manual");
     } else {
-        effectiveSecs = (trackedSecs > 0) ? trackedSecs : (estimatedMinutes * 60);
+        effectiveSecs = (trackedSecs >= 60) ? trackedSecs : (estimatedMinutes * 60);
         wastePct = 0.0;
         effectiveSource = QStringLiteral("tracked");
     }
 
-    const int rewardMinutes = (trackedSecs > 0 || sourceMode == "manual" || sourceMode == "waste_pct")
+    const int rewardMinutes = (trackedSecs >= 60 || sourceMode == "manual" || sourceMode == "waste_pct")
         ? std::max(1, static_cast<int>(std::round(effectiveSecs / 60.0)))
         : estimatedMinutes;
 
@@ -1404,8 +1404,16 @@ bool Backend::undoLastEvent() {
     }
     const Modifiers mods = computeModifiers(updatedAttrs);
 
+    QString undoneTaskDate = QDate::currentDate().toString(Qt::ISODate);
     if (!taskIdVar.isNull()) {
         const int taskId = taskIdVar.toInt();
+        QSqlQuery dtq(db);
+        dtq.prepare("SELECT date(completed_at) FROM tasks WHERE id = ? AND completed_at IS NOT NULL");
+        dtq.addBindValue(taskId);
+        if (dtq.exec() && dtq.next() && !dtq.value(0).toString().isEmpty()) {
+            undoneTaskDate = dtq.value(0).toString();
+        }
+
         QSqlQuery tq(db);
         tq.prepare("UPDATE tasks SET status = 'active', completed_at = NULL, "
                    "effective_secs = NULL, waste_pct = NULL, effective_source = NULL WHERE id = ?");
@@ -1434,13 +1442,15 @@ bool Backend::undoLastEvent() {
     dq.addBindValue(eventId);
     dq.exec();
 
-    // If no completed tasks remain today, remove today's 'active' day_state entry
+    // If no completed tasks remain on undoneTaskDate, remove that date's 'active' day_state entry
     QSqlQuery cq(db);
-    if (cq.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = date('now')") && cq.next()) {
+    cq.prepare("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = ?");
+    cq.addBindValue(undoneTaskDate);
+    if (cq.exec() && cq.next()) {
         if (cq.value(0).toInt() == 0) {
             QSqlQuery rdq(db);
             rdq.prepare("DELETE FROM day_state WHERE day = ? AND kind = 'active'");
-            rdq.addBindValue(QDate::currentDate().toString(Qt::ISODate));
+            rdq.addBindValue(undoneTaskDate);
             rdq.exec();
         }
     }

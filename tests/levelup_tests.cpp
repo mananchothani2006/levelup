@@ -1,8 +1,10 @@
 #include <QDate>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -718,6 +720,395 @@ private slots:
         QCOMPARE(backend.suggestedMinutesFor(2, "hard"), 0);
         // Tracked time (3600s = 60m) is preserved on the reopened quest
         QCOMPARE(backend.tasks().first().toMap().value("trackedSecs").toInt(), 3600);
+    }
+
+    void phase1AAttributeCapsAndFatigueFloorCurve()
+    {
+        // 1. Extreme attribute values (1000 each) must respect every hard ceiling/floor
+        QMap<QString, int> maxAttrs;
+        maxAttrs["FOCUS"] = 1000;
+        maxAttrs["INT"] = 1000;
+        maxAttrs["STRENGTH"] = 1000;
+        maxAttrs["DISCIPLINE"] = 1000;
+        maxAttrs["VITALITY"] = 1000;
+        maxAttrs["CREATIVITY"] = 1000;
+        maxAttrs["MASTERY"] = 1000;
+        maxAttrs["WISDOM"] = 1000;
+
+        const Modifiers capped = Backend::computeModifiers(maxAttrs);
+        QCOMPARE(capped.fatigueThreshold, 5 + (1000 / 15)); // 71
+        QCOMPARE(capped.maxDurationFactor, 3.0);            // capped at 3.0
+        QCOMPARE(capped.hardEpicBonusPct, 25.0);            // capped at 25%
+        QCOMPARE(capped.onTimeBonusPct, 25);                // capped at 10 + 15 = 25%
+        QCOMPARE(capped.earlyBonusPct, 40);                 // capped at 20 + 20 = 40%
+        QCOMPARE(capped.comebackMultiplier, 1.50);          // capped at 1.25 + 0.25 = 1.50x
+        QCOMPARE(capped.noveltyBonusPct, 30);               // capped at 15 + 15 = 30%
+        QCOMPARE(capped.skillXpPerLevel, 60);               // floored at 60 XP/lv
+        QCOMPARE(capped.wisdomBonusPct, 15.0);              // capped at 15%
+
+        // 2. Fatigue curve across 15 quests in a single day with default threshold = 5:
+        //    dailyCompletedCount = 0..4 -> 1.0x (100 XP on a 30m task with base 35 -> 35 XP)
+        const Modifiers baseMods;
+        for (int c = 0; c < 5; ++c) {
+            QCOMPARE(Backend::calculateTaskXp("med", 30, c, baseMods), 35);
+        }
+        //    dailyCompletedCount = 5 -> 0.85x (29), 6 -> 0.70x (24), 7 -> 0.55x (19), 8 -> 0.40x (14), 9..15 -> 0.30x floor (10)
+        QCOMPARE(Backend::calculateTaskXp("med", 30, 5, baseMods), 29);
+        QCOMPARE(Backend::calculateTaskXp("med", 30, 6, baseMods), 24);
+        QCOMPARE(Backend::calculateTaskXp("med", 30, 7, baseMods), 19);
+        QCOMPARE(Backend::calculateTaskXp("med", 30, 8, baseMods), 14);
+        for (int c = 9; c <= 15; ++c) {
+            QCOMPARE(Backend::calculateTaskXp("med", 30, c, baseMods), 10);
+        }
+
+        // 3. Absolute minimum XP floor (5 XP) even on a 1m easy quest at 20x fatigue
+        QCOMPARE(Backend::calculateTaskXp("easy", 1, 20, baseMods), 5);
+    }
+
+    void phase1AMultiplicativeBonusStackingAndPreviewParity()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        {
+            Backend init(dbFile);
+        }
+
+        // Seed player attributes and a comeback gap (active 4 days ago, idle -2 and -1)
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "stack_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 20 WHERE attribute_name = 'STRENGTH'"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 10 WHERE attribute_name = 'DISCIPLINE'"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 10 WHERE attribute_name = 'VITALITY'"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 10 WHERE attribute_name = 'CREATIVITY'"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 10 WHERE attribute_name = 'WISDOM'"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 20 WHERE attribute_name = 'MASTERY'"));
+
+            q.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(QDate::currentDate().addDays(-4).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("stack_seed");
+
+        Backend backend(dbFile);
+        QVERIFY(backend.comebackActive());
+
+        // Add an Epic 60m quest due tomorrow with a brand-new skill #zig
+        // Every bonus stacks:
+        //   Base epic 60m: 150 * sqrt(60/30) = 212.132
+        //   * STRENGTH (+10%) = 233.345
+        //   * WISDOM (+3%)    = 240.345 -> floor = 240
+        //   * Early (+25%)    = round(240 * 1.25) = 300
+        //   * Comeback (1.35) = round(300 * 1.35) = 405
+        //   * Novelty (+20%)  = round(405 * 1.20) = 486 XP!
+        QVERIFY(backend.addTask("Ship compiler pass @academics !epic ~60m ^tomorrow #zig"));
+        const int previewXp = backend.tasks().first().toMap().value("xpReward").toInt();
+        QCOMPARE(previewXp, 486);
+
+        // Complete quest -> verify multi-level-up (Lv1 needs 100, Lv2 needs 282 -> 486 - 382 = 104 XP at Lv3!)
+        QVERIFY(backend.completeSelectedTask());
+        QCOMPARE(backend.level(), 3);
+        QCOMPARE(backend.totalXp(), 104);
+
+        // Skill #zig gets 486 XP with MASTERY=20 -> skillXpPerLevel = 80 -> level = 1 + (486 / 80) = 7!
+        QCOMPARE(backend.skills().size(), 1);
+        QCOMPARE(backend.skills().first().toMap().value("xp").toInt(), 486);
+        QCOMPARE(backend.skills().first().toMap().value("level").toInt(), 7);
+
+        // Undo multi-level-up -> returns to Level 1, 0 XP, skill Lv1 (0 XP)
+        QVERIFY(backend.undoLastEvent());
+        QCOMPARE(backend.level(), 1);
+        QCOMPARE(backend.totalXp(), 0);
+        QCOMPARE(backend.skills().first().toMap().value("xp").toInt(), 0);
+        QCOMPARE(backend.skills().first().toMap().value("level").toInt(), 1);
+    }
+
+    void phase1ASevenDayRhythmMixedHistoryAndRestToggle()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        {
+            Backend init(dbFile);
+        }
+
+        const QDate today = QDate::currentDate();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "rhythm_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // Outside 7-day window (-9d): should NOT count
+            q.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(today.addDays(-9).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+
+            // Inside 7-day window: -6d active, -5d rest, -3d active
+            q.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(today.addDays(-6).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+
+            q.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'rest')");
+            q.addBindValue(today.addDays(-5).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+
+            q.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(today.addDays(-3).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("rhythm_seed");
+
+        Backend backend(dbFile);
+        QCOMPARE(backend.rhythmDays(), 3);
+        QVERIFY(!backend.todayIsRest());
+        QVERIFY(backend.comebackActive()); // -2d and -1d were idle, and prior history exists
+
+        // Declare today a Rest Day -> rhythm becomes 4/7
+        QVERIFY(backend.toggleRestDay());
+        QVERIFY(backend.todayIsRest());
+        QCOMPARE(backend.rhythmDays(), 4);
+
+        // Clear Rest Day -> rhythm returns to 3/7
+        QVERIFY(backend.toggleRestDay());
+        QVERIFY(!backend.todayIsRest());
+        QCOMPARE(backend.rhythmDays(), 3);
+    }
+
+    void phase1BMultiplePausesStopWhilePausedAndSubMinuteParity()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        QVERIFY(backend.addTask("Multi-pause quest @work !med ~30m"));
+        const int taskId = backend.tasks().first().toMap().value("id").toInt();
+
+        // 1. Start session, backdate 1500s, insert 2 closed pauses (100s + 150s) and 1 open pause (50s) = 300s paused
+        QVERIFY(backend.startQuestSession(taskId));
+        const int sessionId = backend.dhyanaSessionId();
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "multipause_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE dhyana_sessions SET started_at = ? WHERE id = ?");
+            q.addBindValue(now - 1500);
+            q.addBindValue(sessionId);
+            QVERIFY(q.exec());
+
+            // Pause 1: 100s
+            q.prepare("INSERT INTO dhyana_pauses (session_id, paused_at, resumed_at) VALUES (?, ?, ?)");
+            q.addBindValue(sessionId);
+            q.addBindValue(now - 1200);
+            q.addBindValue(now - 1100);
+            QVERIFY(q.exec());
+
+            // Pause 2: 150s
+            q.prepare("INSERT INTO dhyana_pauses (session_id, paused_at, resumed_at) VALUES (?, ?, ?)");
+            q.addBindValue(sessionId);
+            q.addBindValue(now - 800);
+            q.addBindValue(now - 650);
+            QVERIFY(q.exec());
+
+            // Pause 3 (still open when stopSession is called!): 50s
+            q.prepare("INSERT INTO dhyana_pauses (session_id, paused_at) VALUES (?, ?)");
+            q.addBindValue(sessionId);
+            q.addBindValue(now - 50);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("multipause_seed");
+
+        backend.refresh();
+        QVERIFY(backend.dhyanaPaused());
+        // Stop while paused -> should subtract all 300s of pauses from 1500s = 1200s
+        QVERIFY(backend.stopSession());
+        const int loggedSecs = backend.tasks().first().toMap().value("trackedSecs").toInt();
+        QVERIFY(loggedSecs >= 1199 && loggedSecs <= 1202);
+        QCOMPARE(backend.recentSessions().first().toMap().value("activeSecs").toInt(), loggedSecs);
+
+        // 2. Sub-minute accidental timer (< 60s) on a new 30m quest must NOT tank XP from 35 to 14
+        QVERIFY(backend.addTask("Sub-minute timer quest @personal !med ~30m"));
+        const int subId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(subId));
+        QVERIFY(backend.stopSession(subId, 15)); // 15s accidental timer
+        const int previewXp = backend.tasks().first().toMap().value("xpReward").toInt();
+        QCOMPARE(previewXp, 35);
+        const int xpBefore = backend.totalXp();
+        QVERIFY(backend.completeTask(subId));
+        QCOMPARE(backend.totalXp() - xpBefore, 35);
+    }
+
+    void phase1BAutoStopOnQuestSwitchAndActiveCompletion()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        QVERIFY(backend.addTask("Quest A @academics !med ~30m"));
+        const int idA = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.addTask("Quest B @work !med ~30m"));
+        const int idB = backend.tasks().first().toMap().value("id").toInt();
+
+        // Start Dhyana on Quest A and backdate by 900s (15m)
+        QVERIFY(backend.startQuestSession(idA));
+        const int sidA = backend.dhyanaSessionId();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "switch_seed_a");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE dhyana_sessions SET started_at = ? WHERE id = ?");
+            q.addBindValue(QDateTime::currentSecsSinceEpoch() - 900);
+            q.addBindValue(sidA);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("switch_seed_a");
+
+        // Directly start Dhyana on Quest B without stopping Quest A first -> Quest A auto-stops and logs ~900s!
+        QVERIFY(backend.startQuestSession(idB));
+        QCOMPARE(backend.dhyanaTaskId(), idB);
+        int trackedA = 0;
+        for (const QVariant &v : backend.tasks()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("id").toInt() == idA)
+                trackedA = m.value("trackedSecs").toInt();
+        }
+        QVERIFY(trackedA >= 899 && trackedA <= 902);
+
+        // Now backdate Quest B's active session by 3600s (60m) and call completeTask(idB) WHILE timer is still running!
+        const int sidB = backend.dhyanaSessionId();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "switch_seed_b");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE dhyana_sessions SET started_at = ? WHERE id = ?");
+            q.addBindValue(QDateTime::currentSecsSinceEpoch() - 3600);
+            q.addBindValue(sidB);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("switch_seed_b");
+
+        QVERIFY(backend.completeTask(idB));
+        QVERIFY(!backend.dhyanaActive());
+        // 60m effective on a med quest -> floor(35 * sqrt(60/30)) = 49 XP!
+        QCOMPARE(backend.totalXp(), 49);
+    }
+
+    void phase1BSuggestedTimeEvenSamplesAnd25WindowEviction()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        // 1. Even number of samples (4 samples: 20m, 30m, 40m, 100m -> median of middle two (30+40)/2 = 35m)
+        const QList<int> firstFour = {20, 30, 40, 100};
+        for (int i = 0; i < firstFour.size(); ++i) {
+            QVERIFY(backend.addTask(QString("Even sample %1 @health !med ~30m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.completeTaskWithFocus(tid, "manual", firstFour.at(i)));
+        }
+        QCOMPARE(backend.suggestedMinutesFor(3, "med"), 35);
+
+        // 2. Complete 25 newer quests at 15m each -> the 25-sample rolling window evicts the older 20..100m samples
+        for (int i = 0; i < 25; ++i) {
+            QVERIFY(backend.addTask(QString("Recent sample %1 @health !med ~15m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.completeTaskWithFocus(tid, "manual", 15));
+        }
+        QCOMPARE(backend.suggestedMinutesFor(3, "med"), 15);
+    }
+
+    void cliEndToEndSubprocessSuite()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("cli_test.db");
+        const QString binPath = QCoreApplication::applicationDirPath() + "/../levelup";
+        QVERIFY2(QFile::exists(binPath), qPrintable("Missing binary at " + binPath));
+
+        auto runCliCmd = [&](const QStringList &args, int *exitCodeOut = nullptr) -> QByteArray {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("LEVELUP_DB_PATH", dbFile);
+            proc.setProcessEnvironment(env);
+            proc.start(binPath, args);
+            proc.waitForFinished(5000);
+            if (exitCodeOut)
+                *exitCodeOut = proc.exitCode();
+            return proc.readAllStandardOutput().trimmed();
+        };
+
+        // 1. Add quest via CLI
+        int code = -1;
+        const QJsonObject addObj = QJsonDocument::fromJson(
+            runCliCmd({"add", "CLI Quest @academics !hard ~40m ^tomorrow #cpp", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(addObj.value("ok").toBool());
+
+        // 2. List quests via CLI JSON
+        const QJsonArray listArr = QJsonDocument::fromJson(runCliCmd({"list", "--json"}, &code)).array();
+        QCOMPARE(code, 0);
+        QCOMPARE(listArr.size(), 1);
+        const int taskId = listArr.first().toObject().value("id").toInt();
+        QVERIFY(taskId > 0);
+
+        // 3. Start, pause, check status, resume, and stop Dhyana via CLI
+        const QJsonObject fStart = QJsonDocument::fromJson(
+            runCliCmd({"focus", "start", QString::number(taskId), "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(fStart.value("active").toBool());
+        QCOMPARE(fStart.value("task_id").toInt(), taskId);
+
+        const QJsonObject fPause = QJsonDocument::fromJson(
+            runCliCmd({"focus", "pause", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(fPause.value("paused").toBool());
+
+        const QJsonObject statusObj = QJsonDocument::fromJson(
+            runCliCmd({"status", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(statusObj.value("dhyana_active").toBool());
+        QVERIFY(statusObj.value("dhyana_paused").toBool());
+        QVERIFY(statusObj.value("text").toString().contains("⏸"));
+
+        const QJsonObject fStop = QJsonDocument::fromJson(
+            runCliCmd({"focus", "stop", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(!fStop.value("active").toBool());
+
+        // 4. Toggle rest day, complete quest (`done`), run `sim`, and `undo` via CLI
+        const QJsonObject restObj = QJsonDocument::fromJson(
+            runCliCmd({"rest", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(restObj.value("today_is_rest").toBool());
+
+        const QJsonObject doneObj = QJsonDocument::fromJson(
+            runCliCmd({"done", QString::number(taskId), "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(doneObj.value("ok").toBool());
+
+        const QJsonObject simObj = QJsonDocument::fromJson(
+            runCliCmd({"sim", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QCOMPARE(simObj.value("events_replayed").toInt(), 1);
+        QVERIFY(simObj.value("recorded_xp_sum").toInt() > simObj.value("baseline_xp_sum").toInt());
+
+        const QJsonObject undoObj = QJsonDocument::fromJson(
+            runCliCmd({"undo", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(undoObj.value("ok").toBool());
+
+        // 5. Invalid commands return non-zero exit code
+        runCliCmd({"unknown_cmd"}, &code);
+        QCOMPARE(code, 1);
+        runCliCmd({"done"}, &code);
+        QCOMPARE(code, 1);
     }
 
     void deleteQuestAndSelectionNavigation()

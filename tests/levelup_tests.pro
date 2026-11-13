@@ -7,3 +7,5 @@ INCLUDEPATH += ../src
 
 HEADERS += ../src/backend.h ../src/theme.h ../src/translator.h
 SOURCES += levelup_tests.cpp ../src/backend.cpp ../src/theme.cpp ../src/translator.cpp
+RESOURCES += ../src/resources.qrc
+

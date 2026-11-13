@@ -20,6 +20,10 @@ ApplicationWindow {
     property bool helpVisible: false
     readonly property bool inputFocused: taskInput.activeFocus
 
+    readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
+    readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
+    readonly property var timeOptions: ["~15m", "~30m", "~45m", "~1h", "~90m"]
+
     function fmtInt(val) {
         void translator.language;
         return Number(val).toLocaleString(Qt.locale(), 'f', 0);
@@ -33,6 +37,222 @@ ApplicationWindow {
                 taskInput.focus = false;
             }
         }
+    }
+
+    function analyzeInput(raw) {
+        const trimmed = raw.trim();
+        const tokens = trimmed.length > 0 ? trimmed.split(/\s+/) : [];
+        const endsWithSpace = raw.length > 0 && /\s$/.test(raw);
+        const activeToken = (!endsWithSpace && tokens.length > 0) ? tokens[tokens.length - 1] : "";
+        const completedTokens = (!endsWithSpace && tokens.length > 0) ? tokens.slice(0, tokens.length - 1) : tokens;
+
+        let hasCategory = false;
+        let hasDifficulty = false;
+        let hasTime = false;
+        let hasSkill = false;
+
+        function checkToken(tok, isCompleteWord) {
+            const lower = tok.toLowerCase();
+            if (lower.startsWith("@") && lower.length > 1) {
+                const c = lower.slice(1);
+                if (c === "academics" || c === "academic" || c === "work" || c === "health" ||
+                    c === "personal" || c === "self-growth" || c === "selfgrowth" || c === "growth" || isCompleteWord) {
+                    hasCategory = true;
+                }
+            } else if (lower.startsWith("!") && lower.length > 1) {
+                const d = lower.slice(1);
+                if (d === "easy" || d === "med" || d === "medium" || d === "hard" || d === "epic" || isCompleteWord) {
+                    hasDifficulty = true;
+                }
+            } else if (lower.startsWith("~") && lower.length > 1) {
+                const t = lower.slice(1);
+                if (/^\d+(\.\d+)?[mh]$/.test(t) || (isCompleteWord && /^\d+$/.test(t))) {
+                    hasTime = true;
+                }
+            } else if (lower.startsWith("#") && lower.length > 1) {
+                hasSkill = true;
+            }
+        }
+
+        for (let i = 0; i < completedTokens.length; ++i) {
+            checkToken(completedTokens[i], true);
+        }
+        if (activeToken.length > 0) {
+            checkToken(activeToken, false);
+        }
+
+        return {
+            endsWithSpace: endsWithSpace,
+            activeToken: activeToken,
+            hasCategory: hasCategory,
+            hasDifficulty: hasDifficulty,
+            hasTime: hasTime,
+            hasSkill: hasSkill
+        };
+    }
+
+    function firstMatch(prefix, options, fallback) {
+        const lower = prefix.toLowerCase();
+        for (let i = 0; i < options.length; ++i) {
+            if (options[i].startsWith(lower)) {
+                return options[i];
+            }
+        }
+        return fallback;
+    }
+
+    function matchingOptions(prefix, options) {
+        const lower = prefix.toLowerCase();
+        let out = [];
+        for (let i = 0; i < options.length; ++i) {
+            if (options[i].startsWith(lower)) {
+                out.push(options[i]);
+            }
+        }
+        return out;
+    }
+
+    function computeGhostText(raw) {
+        if (raw.length === 0) {
+            return qsTr("Quest title...");
+        }
+
+        const state = analyzeInput(raw);
+        const active = state.activeToken;
+        const lower = active.toLowerCase();
+        const sep = state.endsWithSpace ? "" : " ";
+
+        // If actively typing a @category token (not yet a full valid category)
+        if (lower.startsWith("@") && !state.hasCategory) {
+            const matches = matchingOptions(lower, win.categoryOptions);
+            if (matches.length > 0) {
+                const primary = matches[0].slice(lower.length);
+                const others = matches.slice(1).join(" ");
+                return others.length > 0 ? (primary + "  (" + others + ")") : primary;
+            }
+            return "";
+        }
+
+        // If actively typing a !difficulty token (not yet a full valid difficulty)
+        if (lower.startsWith("!") && !state.hasDifficulty) {
+            const matches = matchingOptions(lower, win.difficultyOptions);
+            if (matches.length > 0) {
+                const primary = matches[0].slice(lower.length);
+                const others = matches.slice(1).join(" ");
+                return others.length > 0 ? (primary + "  (" + others + ")") : primary;
+            }
+            return "";
+        }
+
+        // If actively typing a ~time token (not yet a full valid time)
+        if (lower.startsWith("~") && !state.hasTime) {
+            const matches = matchingOptions(lower, win.timeOptions);
+            if (matches.length > 0) {
+                const primary = matches[0].slice(lower.length);
+                const others = matches.slice(1).join(" ");
+                return others.length > 0 ? (primary + "  (" + others + ")") : primary;
+            }
+            if (/^~\d+$/.test(lower)) {
+                return "m";
+            }
+            return "";
+        }
+
+        // If actively typing a #skill token
+        if (lower.startsWith("#")) {
+            if (lower === "#") {
+                return "skill";
+            }
+            for (let i = 0; i < backend.skills.length; ++i) {
+                const candidate = "#" + backend.skills[i].name.toLowerCase();
+                if (candidate.startsWith(lower) && candidate.length > lower.length) {
+                    return candidate.slice(lower.length);
+                }
+            }
+            return "";
+        }
+
+        // Step-by-step syntax prompt in order: Category -> Difficulty -> Time -> Skill
+        if (!state.hasCategory) {
+            return sep + "@academics | @work | @health | @personal | @selfgrowth";
+        }
+        if (!state.hasDifficulty) {
+            return sep + "!easy | !med | !hard | !epic";
+        }
+        if (!state.hasTime) {
+            return sep + "~15m | ~30m | ~45m | ~1h | ~90m";
+        }
+        if (!state.hasSkill) {
+            return sep + "#skill";
+        }
+        return "";
+    }
+
+    function applyTabCompletion() {
+        const raw = taskInput.text;
+        if (raw.trim().length === 0) {
+            return;
+        }
+
+        const state = analyzeInput(raw);
+        const active = state.activeToken;
+        const lower = active.toLowerCase();
+
+        function replaceActiveToken(replacement) {
+            const prefixLen = raw.length - active.length;
+            taskInput.text = raw.slice(0, prefixLen) + replacement;
+            taskInput.cursorPosition = taskInput.text.length;
+        }
+
+        function cycleOrComplete(options) {
+            const idx = options.indexOf(lower);
+            if (idx !== -1) {
+                replaceActiveToken(options[(idx + 1) % options.length]);
+                return true;
+            }
+            const match = firstMatch(lower, options, options[0]);
+            replaceActiveToken(match);
+            return true;
+        }
+
+        if (lower.startsWith("@")) {
+            cycleOrComplete(win.categoryOptions);
+            return;
+        }
+        if (lower.startsWith("!")) {
+            cycleOrComplete(win.difficultyOptions);
+            return;
+        }
+        if (lower.startsWith("~")) {
+            cycleOrComplete(win.timeOptions);
+            return;
+        }
+        if (lower.startsWith("#")) {
+            if (lower === "#") {
+                replaceActiveToken("#skill");
+            } else {
+                for (let i = 0; i < backend.skills.length; ++i) {
+                    const candidate = "#" + backend.skills[i].name.toLowerCase();
+                    if (candidate.startsWith(lower)) {
+                        replaceActiveToken(candidate);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
+        const sep = state.endsWithSpace ? "" : " ";
+        if (!state.hasCategory) {
+            taskInput.text = raw + sep + "@academics";
+        } else if (!state.hasDifficulty) {
+            taskInput.text = raw + sep + "!med";
+        } else if (!state.hasTime) {
+            taskInput.text = raw + sep + "~30m";
+        } else if (!state.hasSkill) {
+            taskInput.text = raw + sep + "#skill";
+        }
+        taskInput.cursorPosition = taskInput.text.length;
     }
 
     Shortcut {
@@ -163,7 +383,7 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 18
-                        spacing: 14
+                        spacing: 12
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -268,13 +488,13 @@ ApplicationWindow {
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 5
 
                             Repeater {
                                 model: backend.attributes
                                 delegate: Rectangle {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 30
+                                    Layout.preferredHeight: 26
                                     color: "#1c1c22"
                                     radius: Math.min(4, theme.radius)
 
@@ -338,13 +558,13 @@ ApplicationWindow {
                                         spacing: 6
 
                                         Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: "#" + modelData.name
                                             color: "#d4d4dc"
                                             font.pixelSize: 12
                                         }
-
-                                        Item { Layout.fillWidth: true }
 
                                         Text {
                                             textFormat: Text.PlainText
@@ -357,8 +577,11 @@ ApplicationWindow {
                             }
 
                             Text {
+                                width: parent.width - 16
                                 anchors.centerIn: parent
                                 visible: backend.skills.length === 0
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
                                 textFormat: Text.PlainText
                                 text: qsTr("Tag quests with #skill to level skills")
                                 color: "#585864"
@@ -409,23 +632,26 @@ ApplicationWindow {
                         Item { Layout.fillWidth: true }
 
                         Button {
+                            focusPolicy: Qt.NoFocus
                             text: qsTr("Complete")
                             enabled: backend.selectedIndex >= 0
                             onClicked: backend.completeSelectedTask()
                         }
 
                         Button {
+                            focusPolicy: Qt.NoFocus
                             text: qsTr("Undo")
                             onClicked: backend.undoLastEvent()
                         }
 
                         Button {
+                            focusPolicy: Qt.NoFocus
                             text: "?"
                             onClicked: win.helpVisible = !win.helpVisible
                         }
                     }
 
-                    // Quick-Add Bar
+                    // Quick-Add Bar with Inline Ghost Autocomplete
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 62
@@ -436,20 +662,61 @@ ApplicationWindow {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 14
+                            anchors.leftMargin: 16
                             anchors.rightMargin: 14
                             spacing: 10
 
-                            TextField {
-                                id: taskInput
+                            Item {
+                                id: inputContainer
                                 Layout.fillWidth: true
-                                placeholderText: qsTr("New quest: Study ML @academics !hard ~45m #ml")
-                                selectByMouse: true
-                                Keys.onReturnPressed: win.submitTask()
-                                Keys.onEnterPressed: win.submitTask()
+                                Layout.fillHeight: true
+                                clip: true
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.IBeamCursor
+                                    onClicked: taskInput.forceActiveFocus()
+                                }
+
+                                TextInput {
+                                    id: taskInput
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: "#f4f4f6"
+                                    selectionColor: theme.accent
+                                    selectedTextColor: theme.accentForeground
+                                    font.pixelSize: 14
+                                    selectByMouse: true
+                                    clip: true
+                                    activeFocusOnTab: false
+
+                                    Keys.onReturnPressed: win.submitTask()
+                                    Keys.onEnterPressed: win.submitTask()
+                                    Keys.onTabPressed: event => {
+                                        win.applyTabCompletion();
+                                        event.accepted = true;
+                                    }
+                                }
+
+                                // Inline Ghost Autocomplete (Category -> Difficulty -> Time -> Skill)
+                                Text {
+                                    id: ghostLabel
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: taskInput.text.length === 0 ? 2 : Math.round(taskInput.cursorRectangle.x + 2)
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: text.length > 0 && (taskInput.text.length === 0 || taskInput.cursorPosition === taskInput.text.length) && taskInput.cursorRectangle.x < parent.width - 24
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    font: taskInput.font
+                                    color: "#6c6c7a"
+                                    text: win.computeGhostText(taskInput.text)
+                                }
                             }
 
                             Button {
+                                focusPolicy: Qt.NoFocus
                                 text: qsTr("Add Quest")
                                 highlighted: true
                                 enabled: taskInput.text.trim().length > 0
@@ -467,7 +734,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            text: qsTr("Categories: @academics @work @health @personal @selfgrowth  •  Difficulty: !easy !med !hard !epic  •  Time: ~30m ~1h")
+                            text: qsTr("Tab Autocomplete  •  Categories: @academics @work @health @personal @selfgrowth  •  Difficulty: !easy !med !hard !epic  •  Time: ~30m ~1h")
                             color: "#767682"
                             font.pixelSize: 11
                         }
@@ -549,22 +816,18 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             spacing: 4
 
-                                            RowLayout {
+                                            Text {
                                                 Layout.fillWidth: true
-                                                spacing: 8
-
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    elide: Text.ElideRight
-                                                    textFormat: Text.PlainText
-                                                    text: modelData.title
-                                                    color: "#f4f4f6"
-                                                    font.pixelSize: 15
-                                                    font.bold: true
-                                                }
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.title
+                                                color: "#f4f4f6"
+                                                font.pixelSize: 15
+                                                font.bold: true
                                             }
 
                                             RowLayout {
+                                                Layout.fillWidth: true
                                                 spacing: 8
 
                                                 Text {
@@ -607,9 +870,24 @@ ApplicationWindow {
                                                 Text {
                                                     visible: modelData.skills.length > 0
                                                     textFormat: Text.PlainText
+                                                    text: "•"
+                                                    color: "#585864"
+                                                    font.pixelSize: 12
+                                                }
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    visible: modelData.skills.length > 0
+                                                    elide: Text.ElideRight
+                                                    textFormat: Text.PlainText
                                                     text: modelData.skills
                                                     color: "#8e8e98"
                                                     font.pixelSize: 12
+                                                }
+
+                                                Item {
+                                                    Layout.fillWidth: true
+                                                    visible: modelData.skills.length === 0
                                                 }
                                             }
                                         }
@@ -634,6 +912,7 @@ ApplicationWindow {
 
                                         // Delete Button
                                         Button {
+                                            focusPolicy: Qt.NoFocus
                                             flat: true
                                             text: qsTr("Delete")
                                             onClicked: backend.deleteTask(modelData.id)
@@ -645,12 +924,15 @@ ApplicationWindow {
 
                         // Empty State
                         ColumnLayout {
+                            width: parent.width - 32
                             anchors.centerIn: parent
                             visible: backend.taskCount === 0
                             spacing: 8
 
                             Text {
-                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
                                 textFormat: Text.PlainText
                                 text: qsTr("No active quests")
                                 color: "#d4d4dc"
@@ -659,7 +941,9 @@ ApplicationWindow {
                             }
 
                             Text {
-                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
                                 textFormat: Text.PlainText
                                 text: qsTr("Press A to add a new quest and start earning XP")
                                 color: "#767682"
@@ -697,6 +981,8 @@ ApplicationWindow {
                     }
 
                     Text {
+                        Layout.maximumWidth: parent.width * 0.62
+                        elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: qsTr("A Add  •  Space Complete  •  D Delete  •  Ctrl+Z Undo  •  ? Help  •  Q Quit")
                         color: "#767682"
@@ -718,19 +1004,21 @@ ApplicationWindow {
             }
 
             Rectangle {
-                width: Math.min(620, parent.width - 48)
-                height: Math.min(470, parent.height - 48)
+                width: Math.min(640, parent.width - 48)
+                height: Math.min(helpLayout.implicitHeight + 48, parent.height - 32)
                 anchors.centerIn: parent
                 color: "#18181e"
                 radius: theme.radius
                 border.color: theme.accent
                 border.width: 1
+                clip: true
 
                 MouseArea {
                     anchors.fill: parent
                 }
 
                 ColumnLayout {
+                    id: helpLayout
                     anchors.fill: parent
                     anchors.margins: 24
                     spacing: 14
@@ -738,14 +1026,16 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: qsTr("Keyboard Shortcuts & Quest Syntax")
                             color: "#f4f4f6"
                             font.pixelSize: 18
                             font.bold: true
                         }
-                        Item { Layout.fillWidth: true }
                         Button {
+                            focusPolicy: Qt.NoFocus
                             text: qsTr("Close")
                             onClicked: win.helpVisible = false
                         }
@@ -758,28 +1048,31 @@ ApplicationWindow {
                         rowSpacing: 8
 
                         Text { textFormat: Text.PlainText; text: "A / /"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Focus new quest input"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Focus new quest input"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "Tab"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, #skill"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Space / C"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Complete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Up / Down / J / K"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Select previous or next quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Select previous or next quest"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "D / Delete"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Delete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Delete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Ctrl+Z / U"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Undo last completed quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Undo last completed quest"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "R"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Refresh status and quests"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Refresh status and quests"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "?"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Toggle this help overlay"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Toggle this help overlay"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Q"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { textFormat: Text.PlainText; text: qsTr("Quit LevelUp"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Quit LevelUp"); color: "#d4d4dc"; font.pixelSize: 13 }
                     }
 
                     Rectangle {

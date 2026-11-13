@@ -1,5 +1,9 @@
 #include <QDir>
 #include <QFile>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -11,6 +15,53 @@ class LevelUpTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void qmlAutocompleteStages()
+    {
+        QTemporaryDir dir;
+        QQuickStyle::setStyle("Material");
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("levelup.db"));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().first();
+        QVariant ghost;
+
+        // 1. Empty -> Quest title...
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "")));
+        QCOMPARE(ghost.toString(), QString("Quest title..."));
+
+        // 2. After typing quest title -> Category syntax appears first
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML")));
+        QCOMPARE(ghost.toString(), QString(" @academics | @work | @health | @personal | @selfgrowth"));
+
+        // 3. Partial category -> completes category and shows matching alternatives
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @w")));
+        QCOMPARE(ghost.toString(), QString("ork"));
+
+        // 4. Category finished -> Difficulty syntax appears next
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work")));
+        QCOMPARE(ghost.toString(), QString(" !easy | !med | !hard | !epic"));
+
+        // 5. Partial difficulty -> completes difficulty
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !h")));
+        QCOMPARE(ghost.toString(), QString("ard"));
+
+        // 6. Difficulty finished -> Time syntax appears next
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard")));
+        QCOMPARE(ghost.toString(), QString(" ~15m | ~30m | ~45m | ~1h | ~90m"));
+
+        // 7. Time finished -> Skill syntax appears last
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m")));
+        QCOMPARE(ghost.toString(), QString(" #skill"));
+    }
+
     void parserHandlesSyntax()
     {
         const ParsedTask parsed = Backend::parseTaskString("Study OS @academics !hard ~45m #os #cs");

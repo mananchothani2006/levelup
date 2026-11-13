@@ -23,6 +23,7 @@ ApplicationWindow {
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
     readonly property var timeOptions: ["~15m", "~30m", "~45m", "~1h", "~90m"]
+    readonly property var deadlineOptions: ["^today", "^tomorrow", "^fri", "^3d", "^1w"]
 
     function fmtInt(val) {
         void translator.language;
@@ -49,6 +50,7 @@ ApplicationWindow {
         let hasCategory = false;
         let hasDifficulty = false;
         let hasTime = false;
+        let hasDeadline = false;
         let hasSkill = false;
 
         function checkToken(tok, isCompleteWord) {
@@ -69,6 +71,13 @@ ApplicationWindow {
                 if (/^\d+(\.\d+)?[mh]$/.test(t) || (isCompleteWord && /^\d+$/.test(t))) {
                     hasTime = true;
                 }
+            } else if (lower.startsWith("^") && lower.length > 1) {
+                const dl = lower.slice(1);
+                if (dl === "today" || dl === "tod" || dl === "tomorrow" || dl === "tmrw" || dl === "tom" ||
+                    dl === "mon" || dl === "tue" || dl === "wed" || dl === "thu" || dl === "fri" || dl === "sat" || dl === "sun" ||
+                    /^\d+[dw]$/.test(dl) || /^\d{4}-\d{2}-\d{2}$/.test(dl) || isCompleteWord) {
+                    hasDeadline = true;
+                }
             } else if (lower.startsWith("#") && lower.length > 1) {
                 hasSkill = true;
             }
@@ -87,6 +96,7 @@ ApplicationWindow {
             hasCategory: hasCategory,
             hasDifficulty: hasDifficulty,
             hasTime: hasTime,
+            hasDeadline: hasDeadline,
             hasSkill: hasSkill
         };
     }
@@ -158,6 +168,20 @@ ApplicationWindow {
             return "";
         }
 
+        // If actively typing a ^deadline token (not yet a full valid deadline)
+        if (lower.startsWith("^") && !state.hasDeadline) {
+            const matches = matchingOptions(lower, win.deadlineOptions);
+            if (matches.length > 0) {
+                const primary = matches[0].slice(lower.length);
+                const others = matches.slice(1).join(" ");
+                return others.length > 0 ? (primary + "  (" + others + ")") : primary;
+            }
+            if (/^\^\d+$/.test(lower)) {
+                return "d";
+            }
+            return "";
+        }
+
         // If actively typing a #skill token
         if (lower.startsWith("#")) {
             if (lower === "#") {
@@ -172,7 +196,7 @@ ApplicationWindow {
             return "";
         }
 
-        // Step-by-step syntax prompt in order: Category -> Difficulty -> Time -> Skill
+        // Step-by-step syntax prompt in order: Category -> Difficulty -> Time -> Deadline -> Skill
         if (!state.hasCategory) {
             return sep + "@academics | @work | @health | @personal | @selfgrowth";
         }
@@ -181,6 +205,9 @@ ApplicationWindow {
         }
         if (!state.hasTime) {
             return sep + "~15m | ~30m | ~45m | ~1h | ~90m";
+        }
+        if (!state.hasDeadline) {
+            return sep + "^today | ^tomorrow | ^fri | ^3d | #skill";
         }
         if (!state.hasSkill) {
             return sep + "#skill";
@@ -227,6 +254,10 @@ ApplicationWindow {
             cycleOrComplete(win.timeOptions);
             return;
         }
+        if (lower.startsWith("^")) {
+            cycleOrComplete(win.deadlineOptions);
+            return;
+        }
         if (lower.startsWith("#")) {
             if (lower === "#") {
                 replaceActiveToken("#skill");
@@ -249,6 +280,8 @@ ApplicationWindow {
             taskInput.text = raw + sep + "!med";
         } else if (!state.hasTime) {
             taskInput.text = raw + sep + "~30m";
+        } else if (!state.hasDeadline) {
+            taskInput.text = raw + sep + "^today";
         } else if (!state.hasSkill) {
             taskInput.text = raw + sep + "#skill";
         }
@@ -324,6 +357,12 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: !win.inputFocused && !win.helpVisible
         onActivated: backend.undoLastEvent()
+    }
+    Shortcut {
+        sequence: "Shift+R"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible
+        onActivated: backend.toggleRestDay()
     }
     Shortcut {
         sequence: "R"
@@ -502,7 +541,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         anchors.leftMargin: 10
                                         anchors.rightMargin: 10
-                                        spacing: 8
+                                        spacing: 6
 
                                         Text {
                                             textFormat: Text.PlainText
@@ -512,9 +551,19 @@ ApplicationWindow {
                                             font.bold: true
                                         }
 
-                                        Item { Layout.fillWidth: true }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignRight
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: modelData.effect || ""
+                                            color: "#6e6e7c"
+                                            font.pixelSize: 11
+                                        }
 
                                         Text {
+                                            Layout.minimumWidth: 22
+                                            horizontalAlignment: Text.AlignRight
                                             textFormat: Text.PlainText
                                             text: win.fmtInt(modelData.value)
                                             color: modelData.value > 0 ? theme.accent : "#70707c"
@@ -699,7 +748,7 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // Inline Ghost Autocomplete (Category -> Difficulty -> Time -> Skill)
+                                // Inline Ghost Autocomplete (Category -> Difficulty -> Time -> Deadline -> Skill)
                                 Text {
                                     id: ghostLabel
                                     anchors.left: parent.left
@@ -734,7 +783,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            text: qsTr("Tab Autocomplete  •  Categories: @academics @work @health @personal @selfgrowth  •  Difficulty: !easy !med !hard !epic  •  Time: ~30m ~1h")
+                            text: qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^tomorrow ^fri ^3d  •  #skill")
                             color: "#767682"
                             font.pixelSize: 11
                         }
@@ -868,6 +917,25 @@ ApplicationWindow {
                                                 }
 
                                                 Text {
+                                                    visible: (modelData.deadlineLabel || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: "•"
+                                                    color: "#585864"
+                                                    font.pixelSize: 12
+                                                }
+
+                                                Text {
+                                                    visible: (modelData.deadlineLabel || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.deadlineLabel || ""
+                                                    color: (modelData.deadlineLabel || "").startsWith("Late")
+                                                           ? "#ff7b7b"
+                                                           : ((modelData.deadlineLabel || "") === "Today" ? theme.accent : "#d4d4dc")
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                }
+
+                                                Text {
                                                     visible: modelData.skills.length > 0
                                                     textFormat: Text.PlainText
                                                     text: "•"
@@ -969,6 +1037,35 @@ ApplicationWindow {
                     anchors.rightMargin: 14
                     spacing: 12
 
+                    Rectangle {
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: rhythmLabel.implicitWidth + 14
+                        color: backend.todayIsRest ? "#232a36" : "#22222c"
+                        radius: Math.min(4, theme.radius)
+                        border.color: backend.comebackActive ? theme.accent : "#323240"
+                        border.width: 1
+
+                        Text {
+                            id: rhythmLabel
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: backend.todayIsRest
+                                  ? qsTr("Rhythm %1/7 · Rest").arg(win.fmtInt(backend.rhythmDays))
+                                  : (backend.comebackActive
+                                     ? qsTr("Rhythm %1/7 · Comeback").arg(win.fmtInt(backend.rhythmDays))
+                                     : qsTr("Rhythm %1/7").arg(win.fmtInt(backend.rhythmDays)))
+                            color: backend.comebackActive ? theme.accent : "#d4d4dc"
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.toggleRestDay()
+                        }
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
@@ -981,10 +1078,10 @@ ApplicationWindow {
                     }
 
                     Text {
-                        Layout.maximumWidth: parent.width * 0.62
+                        Layout.maximumWidth: parent.width * 0.54
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        text: qsTr("A Add  •  Space Complete  •  D Delete  •  Ctrl+Z Undo  •  ? Help  •  Q Quit")
+                        text: qsTr("A Add  •  Space Complete  •  Shift+R Rest  •  D Delete  •  Ctrl+Z Undo  •  ? Help  •  Q Quit")
                         color: "#767682"
                         font.pixelSize: 12
                     }
@@ -1051,10 +1148,13 @@ ApplicationWindow {
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Focus new quest input"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Tab"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, #skill"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, ^deadline, #skill"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Space / C"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "Shift+R"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Toggle today as a Rest Day (preserves 7-day Rhythm)"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Up / Down / J / K"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Select previous or next quest"); color: "#d4d4dc"; font.pixelSize: 13 }
@@ -1085,7 +1185,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: qsTr("Format: Title @category !difficulty ~time #skill\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m")
+                        text: qsTr("Format: Title @category !difficulty ~time ^deadline #skill\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d, ^2026-11-20")
                         color: "#b4b4c0"
                         font.pixelSize: 12
                     }

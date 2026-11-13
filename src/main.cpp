@@ -27,15 +27,21 @@ int runCli(const QStringList &args) {
     if (cmd == "status") {
         if (jsonMode) {
             QJsonObject obj = QJsonObject::fromVariantMap(backend.statusJson());
-            obj["text"] = QString("LVL %1 [%2] %3%").arg(backend.level()).arg(backend.rank()).arg(backend.xpPercentage());
+            obj["text"] = QString("LVL %1 [%2] %3% · %4/7d")
+                              .arg(backend.level())
+                              .arg(backend.rank())
+                              .arg(backend.xpPercentage())
+                              .arg(backend.rhythmDays());
             out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
         } else {
-            out << QString("LEVEL %1 | RANK %2 | XP %3 / %4 (%5%)\n")
+            out << QString("LEVEL %1 | RANK %2 | XP %3 / %4 (%5%) | RHYTHM %6/7%7\n")
                        .arg(backend.level())
                        .arg(backend.rank())
                        .arg(backend.totalXp())
                        .arg(backend.requiredXp())
-                       .arg(backend.xpPercentage());
+                       .arg(backend.xpPercentage())
+                       .arg(backend.rhythmDays())
+                       .arg(backend.todayIsRest() ? " [REST]" : (backend.comebackActive() ? " [COMEBACK]" : ""));
         }
         return 0;
     }
@@ -47,12 +53,15 @@ int runCli(const QStringList &args) {
         } else {
             for (const QVariant &v : tasks) {
                 const QVariantMap t = v.toMap();
-                out << QString("#%1 | %2 | %3 | [%4] | %5m\n")
+                const QString due = t.value("deadlineLabel").toString();
+                out << QString("#%1 | %2 | %3 | [%4] | %5m%6 | +%7 XP\n")
                            .arg(t.value("id").toInt())
                            .arg(t.value("title").toString())
                            .arg(t.value("categoryName").toString())
                            .arg(t.value("difficulty").toString())
-                           .arg(t.value("estimatedMinutes").toInt());
+                           .arg(t.value("estimatedMinutes").toInt())
+                           .arg(due.isEmpty() ? "" : QString(" | %1").arg(due))
+                           .arg(t.value("xpReward").toInt());
             }
         }
         return 0;
@@ -80,7 +89,7 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
-    if (cmd == "complete" || cmd == "delete") {
+    if (cmd == "complete" || cmd == "done" || cmd == "delete") {
         int id = -1;
         for (int i = 2; i < args.size(); ++i) {
             if (args.at(i) != "--json") {
@@ -93,7 +102,7 @@ int runCli(const QStringList &args) {
             err << "Task ID required\n";
             return 1;
         }
-        const bool ok = (cmd == "complete") ? backend.completeTask(id) : backend.deleteTask(id);
+        const bool ok = (cmd == "delete") ? backend.deleteTask(id) : backend.completeTask(id);
         if (!ok) {
             err << "Operation failed for task #" << id << "\n";
             return 1;
@@ -121,6 +130,39 @@ int runCli(const QStringList &args) {
             out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
         } else {
             out << backend.statusMessage() << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "rest") {
+        if (!backend.toggleRestDay()) {
+            err << "Failed to toggle rest day\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["today_is_rest"] = backend.todayIsRest();
+            obj["rhythm_days"] = backend.rhythmDays();
+            obj["message"] = backend.statusMessage();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << backend.statusMessage() << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "sim") {
+        const QVariantMap sim = backend.simulateReplay();
+        if (jsonMode) {
+            out << QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(sim)).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << QString("SIMULATION REPLAY (%1 events) | Baseline XP: %2 | With Modifiers: %3 (%4%5 XP)\n")
+                       .arg(sim.value("events_replayed").toInt())
+                       .arg(sim.value("baseline_xp_sum").toInt())
+                       .arg(sim.value("recorded_xp_sum").toInt())
+                       .arg(sim.value("modifier_delta_xp").toInt() >= 0 ? "+" : "")
+                       .arg(sim.value("modifier_delta_xp").toInt());
         }
         return 0;
     }

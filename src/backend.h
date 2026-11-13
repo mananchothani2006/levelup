@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDate>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -12,7 +13,20 @@ struct ParsedTask {
     int categoryId = 4;
     QString difficulty = "med";
     int estimatedMinutes = 30;
+    QString deadline; // YYYY-MM-DD or empty
     QStringList skills;
+};
+
+struct Modifiers {
+    int fatigueThreshold = 5;
+    double maxDurationFactor = 2.0;
+    double hardEpicBonusPct = 0.0;
+    int onTimeBonusPct = 10;
+    int earlyBonusPct = 20;
+    double comebackMultiplier = 1.25;
+    int noveltyBonusPct = 15;
+    int skillXpPerLevel = 100;
+    double wisdomBonusPct = 0.0;
 };
 
 class Backend : public QObject {
@@ -26,6 +40,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY stateChanged)
     Q_PROPERTY(QVariantList skills READ skills NOTIFY stateChanged)
     Q_PROPERTY(int taskCount READ taskCount NOTIFY stateChanged)
+    Q_PROPERTY(int rhythmDays READ rhythmDays NOTIFY stateChanged)
+    Q_PROPERTY(bool todayIsRest READ todayIsRest NOTIFY stateChanged)
+    Q_PROPERTY(bool comebackActive READ comebackActive NOTIFY stateChanged)
     Q_PROPERTY(int selectedIndex READ selectedIndex WRITE setSelectedIndex NOTIFY selectedIndexChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
@@ -43,6 +60,9 @@ public:
     QVariantList tasks() const { return m_tasks; }
     QVariantList skills() const { return m_skills; }
     int taskCount() const { return m_tasks.size(); }
+    int rhythmDays() const { return m_rhythmDays; }
+    bool todayIsRest() const { return m_todayIsRest; }
+    bool comebackActive() const { return m_comebackActive; }
     int selectedIndex() const { return m_selectedIndex; }
     void setSelectedIndex(int index);
     QString statusMessage() const { return m_statusMessage; }
@@ -54,17 +74,23 @@ public:
     Q_INVOKABLE bool deleteTask(int taskId);
     Q_INVOKABLE bool deleteSelectedTask();
     Q_INVOKABLE bool undoLastEvent();
+    Q_INVOKABLE bool toggleRestDay();
     Q_INVOKABLE void selectNext();
     Q_INVOKABLE void selectPrevious();
     Q_INVOKABLE void refresh();
 
-    static ParsedTask parseTaskString(const QString &rawInput);
+    static ParsedTask parseTaskString(const QString &rawInput, const QDate &referenceDate = QDate::currentDate());
+    static QString parseDeadlineToken(const QString &token, const QDate &referenceDate = QDate::currentDate());
+    static QString formatDeadlineLabel(const QString &deadlineIso, const QDate &referenceDate = QDate::currentDate());
+    static Modifiers computeModifiers(const QMap<QString, int> &attrs);
+    static QString attributeEffectLabel(const QString &attrName, const Modifiers &mods);
     static int calculateXpRequired(int level);
     static QString rankForLevel(int level);
-    static int calculateTaskXp(const QString &difficulty, int estimatedMinutes, int dailyCompletedCount = 0);
+    static int calculateTaskXp(const QString &difficulty, int estimatedMinutes, int dailyCompletedCount = 0, const Modifiers &mods = {});
     static QMap<QString, int> calculateAttributeGains(const QString &categoryName, const QString &difficulty, int estimatedMinutes);
 
     QVariantMap statusJson() const;
+    QVariantMap simulateReplay() const;
 
 signals:
     void stateChanged();
@@ -74,6 +100,7 @@ signals:
 
 private:
     bool initDatabase();
+    bool runMigrations();
     void setStatusMessage(const QString &msg);
     void setErrorMessage(const QString &msg);
 
@@ -87,6 +114,9 @@ private:
     QVariantList m_attributes;
     QVariantList m_tasks;
     QVariantList m_skills;
+    int m_rhythmDays = 0;
+    bool m_todayIsRest = false;
+    bool m_comebackActive = false;
     int m_selectedIndex = -1;
     QString m_statusMessage;
     QString m_errorMessage;

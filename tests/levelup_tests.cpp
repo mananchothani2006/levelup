@@ -1,3 +1,4 @@
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QQmlApplicationEngine>
@@ -42,7 +43,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML")));
         QCOMPARE(ghost.toString(), QString(" @academics | @work | @health | @personal | @selfgrowth"));
 
-        // 3. Partial category -> completes category and shows matching alternatives
+        // 3. Partial category -> completes category
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @w")));
         QCOMPARE(ghost.toString(), QString("ork"));
 
@@ -58,19 +59,67 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard")));
         QCOMPARE(ghost.toString(), QString(" ~15m | ~30m | ~45m | ~1h | ~90m"));
 
-        // 7. Time finished -> Skill syntax appears last
+        // 7. Time finished -> Deadline syntax appears next
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m")));
+        QCOMPARE(ghost.toString(), QString(" ^today | ^tomorrow | ^fri | ^3d | #skill"));
+
+        // 8. Partial deadline -> completes deadline
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m ^to")));
+        QCOMPARE(ghost.toString(), QString("day  (^tomorrow)"));
+
+        // 9. Deadline finished -> Skill syntax appears last
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m ^today")));
         QCOMPARE(ghost.toString(), QString(" #skill"));
     }
 
     void parserHandlesSyntax()
     {
-        const ParsedTask parsed = Backend::parseTaskString("Study OS @academics !hard ~45m #os #cs");
+        const QDate refDate(2026, 11, 13); // Friday
+        const ParsedTask parsed = Backend::parseTaskString("Study OS @academics !hard ~45m ^3d #os #cs", refDate);
         QCOMPARE(parsed.title, QString("Study OS"));
         QCOMPARE(parsed.categoryId, 1);
         QCOMPARE(parsed.difficulty, QString("hard"));
         QCOMPARE(parsed.estimatedMinutes, 45);
+        QCOMPARE(parsed.deadline, QString("2026-11-16"));
         QCOMPARE(parsed.skills, QStringList({"os", "cs"}));
+    }
+
+    void modifiersAffectEngine()
+    {
+        QMap<QString, int> attrs;
+        attrs["FOCUS"] = 30;
+        attrs["STRENGTH"] = 20;
+        attrs["DISCIPLINE"] = 10;
+        attrs["MASTERY"] = 15;
+        attrs["VITALITY"] = 10;
+
+        const Modifiers mods = Backend::computeModifiers(attrs);
+        QCOMPARE(mods.fatigueThreshold, 7); // 5 + 30/15
+        QCOMPARE(mods.hardEpicBonusPct, 10.0); // 20 * 0.5%
+        QCOMPARE(mods.onTimeBonusPct, 15); // 10 + 10/2
+        QCOMPARE(mods.skillXpPerLevel, 85); // 100 - 15
+        QCOMPARE(mods.comebackMultiplier, 1.35);
+
+        const int baseHard = Backend::calculateTaskXp("hard", 30, 5, Modifiers{});
+        const int buffedHard = Backend::calculateTaskXp("hard", 30, 5, mods);
+        // At dailyCompletedCount=5, default threshold (5) applies fatigue penalty, whereas FOCUS=30 (threshold 7) does not, plus +10% STRENGTH
+        QVERIFY(buffedHard > baseHard);
+    }
+
+    void rhythmAndRestDay()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+        QCOMPARE(backend.rhythmDays(), 0);
+        QVERIFY(!backend.todayIsRest());
+
+        QVERIFY(backend.toggleRestDay());
+        QVERIFY(backend.todayIsRest());
+        QCOMPARE(backend.rhythmDays(), 1);
+
+        QVERIFY(backend.toggleRestDay());
+        QVERIFY(!backend.todayIsRest());
+        QCOMPARE(backend.rhythmDays(), 0);
     }
 
     void addCompleteAndUndoQuest()
@@ -82,14 +131,20 @@ private slots:
         QCOMPARE(backend.totalXp(), 0);
         QCOMPARE(backend.taskCount(), 0);
 
-        QVERIFY(backend.addTask("Build kernel module @work !epic ~60m #linux"));
+        QVERIFY(backend.addTask("Build kernel module @work !epic ~60m ^tomorrow #linux"));
         QCOMPARE(backend.taskCount(), 1);
         QCOMPARE(backend.selectedIndex(), 0);
+        QCOMPARE(backend.tasks().first().toMap().value("deadlineLabel").toString(), QString("Tomorrow"));
 
         QVERIFY(backend.completeSelectedTask());
         QCOMPARE(backend.taskCount(), 0);
         QVERIFY(backend.level() >= 2);
         QVERIFY(backend.skills().size() == 1);
+        QCOMPARE(backend.rhythmDays(), 1);
+
+        const QVariantMap sim = backend.simulateReplay();
+        QCOMPARE(sim.value("events_replayed").toInt(), 1);
+        QVERIFY(sim.value("recorded_xp_sum").toInt() > sim.value("baseline_xp_sum").toInt());
 
         QVERIFY(backend.undoLastEvent());
         QCOMPARE(backend.level(), 1);

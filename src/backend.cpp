@@ -1,10 +1,12 @@
 #include "backend.h"
 
+#include <QDate>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -139,7 +141,84 @@ bool Backend::initDatabase() {
             return false;
         }
     }
+    return runMigrations();
+}
+
+bool Backend::runMigrations() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+
+    // Check if xp_events already has modifiers_json
+    bool hasModifiersJson = false;
+    if (q.exec("PRAGMA table_info(xp_events)")) {
+        while (q.next()) {
+            if (q.value(1).toString() == "modifiers_json") {
+                hasModifiersJson = true;
+                break;
+            }
+        }
+    }
+    if (!hasModifiersJson) {
+        if (!q.exec("ALTER TABLE xp_events ADD COLUMN modifiers_json TEXT")) {
+            setErrorMessage(tr("Migration error on xp_events: %1").arg(q.lastError().text()));
+            return false;
+        }
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS day_state ("
+                "  day TEXT PRIMARY KEY,"
+                "  kind TEXT CHECK(kind IN ('active','rest','idle')) NOT NULL,"
+                "  note TEXT"
+                ");")) {
+        setErrorMessage(tr("Migration error on day_state: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    q.exec("PRAGMA user_version = 2;");
     return true;
+}
+
+Modifiers Backend::computeModifiers(const QMap<QString, int> &attrs) {
+    Modifiers m;
+    const int focus = attrs.value("FOCUS", 0);
+    const int intel = attrs.value("INT", 0);
+    const int strength = attrs.value("STRENGTH", 0);
+    const int discipline = attrs.value("DISCIPLINE", 0);
+    const int vitality = attrs.value("VITALITY", 0);
+    const int creativity = attrs.value("CREATIVITY", 0);
+    const int mastery = attrs.value("MASTERY", 0);
+    const int wisdom = attrs.value("WISDOM", 0);
+
+    m.fatigueThreshold = 5 + (focus / 15);
+    m.maxDurationFactor = 2.0 + std::min(1.0, intel * 0.02);
+    m.hardEpicBonusPct = std::min(25.0, strength * 0.5);
+    m.onTimeBonusPct = 10 + std::min(15, discipline / 2);
+    m.earlyBonusPct = 20 + std::min(20, discipline / 2);
+    m.comebackMultiplier = 1.25 + std::min(0.25, vitality * 0.01);
+    m.noveltyBonusPct = 15 + std::min(15, creativity / 2);
+    m.skillXpPerLevel = std::max(60, 100 - mastery);
+    m.wisdomBonusPct = std::min(15.0, wisdom * 0.3);
+    return m;
+}
+
+QString Backend::attributeEffectLabel(const QString &attrName, const Modifiers &mods) {
+    if (attrName == "FOCUS")
+        return QString("Fatigue after %1/d").arg(mods.fatigueThreshold);
+    if (attrName == "INT")
+        return QString("Deep cap ×%1").arg(QString::number(mods.maxDurationFactor, 'f', 2));
+    if (attrName == "STRENGTH")
+        return QString("+%1% hard/epic").arg(QString::number(mods.hardEpicBonusPct, 'f', 1));
+    if (attrName == "DISCIPLINE")
+        return QString("+%1% on-time").arg(mods.onTimeBonusPct);
+    if (attrName == "VITALITY")
+        return QString("×%1 comeback").arg(QString::number(mods.comebackMultiplier, 'f', 2));
+    if (attrName == "CREATIVITY")
+        return QString("+%1% new skill").arg(mods.noveltyBonusPct);
+    if (attrName == "MASTERY")
+        return QString("%1 XP/skill lv").arg(mods.skillXpPerLevel);
+    if (attrName == "WISDOM")
+        return QString("+%1% insight").arg(QString::number(mods.wisdomBonusPct, 'f', 1));
+    return {};
 }
 
 int Backend::calculateXpRequired(int level) {
@@ -155,7 +234,7 @@ QString Backend::rankForLevel(int level) {
     return "S";
 }
 
-int Backend::calculateTaskXp(const QString &difficulty, int estimatedMinutes, int dailyCompletedCount) {
+int Backend::calculateTaskXp(const QString &difficulty, int estimatedMinutes, int dailyCompletedCount, const Modifiers &mods) {
     const QString diff = difficulty.toLower();
     int base = 35;
     if (diff == "easy") base = 15;
@@ -163,12 +242,20 @@ int Backend::calculateTaskXp(const QString &difficulty, int estimatedMinutes, in
     else if (diff == "hard") base = 75;
     else if (diff == "epic") base = 150;
 
-    const double timeFactor = std::sqrt(std::max(estimatedMinutes, 5) / 30.0);
-    const double scaledXp = base * timeFactor;
+    const double rawTimeFactor = std::sqrt(std::max(estimatedMinutes, 5) / 30.0);
+    const double timeFactor = std::min(mods.maxDurationFactor, rawTimeFactor);
+    double scaledXp = base * timeFactor;
+
+    if (diff == "hard" || diff == "epic") {
+        scaledXp *= (1.0 + mods.hardEpicBonusPct / 100.0);
+    }
+    if (mods.wisdomBonusPct > 0.0) {
+        scaledXp *= (1.0 + mods.wisdomBonusPct / 100.0);
+    }
 
     double fatigueMultiplier = 1.0;
-    if (dailyCompletedCount >= 5) {
-        fatigueMultiplier = std::max(0.3, 1.0 - ((dailyCompletedCount - 4) * 0.15));
+    if (dailyCompletedCount >= mods.fatigueThreshold) {
+        fatigueMultiplier = std::max(0.3, 1.0 - ((dailyCompletedCount - (mods.fatigueThreshold - 1)) * 0.15));
     }
 
     const int finalXp = static_cast<int>(scaledXp * fatigueMultiplier);
@@ -201,7 +288,71 @@ QMap<QString, int> Backend::calculateAttributeGains(const QString &categoryName,
     return gains;
 }
 
-ParsedTask Backend::parseTaskString(const QString &rawInput) {
+QString Backend::parseDeadlineToken(const QString &token, const QDate &referenceDate) {
+    const QString raw = token.startsWith('^') ? token.mid(1).trimmed().toLower() : token.trimmed().toLower();
+    if (raw.isEmpty())
+        return {};
+
+    if (raw == "today" || raw == "tod")
+        return referenceDate.toString(Qt::ISODate);
+    if (raw == "tomorrow" || raw == "tmrw" || raw == "tom")
+        return referenceDate.addDays(1).toString(Qt::ISODate);
+
+    static const QMap<QString, int> weekdays = {
+        {"mon", 1}, {"monday", 1},
+        {"tue", 2}, {"tues", 2}, {"tuesday", 2},
+        {"wed", 3}, {"wednesday", 3},
+        {"thu", 4}, {"thur", 4}, {"thurs", 4}, {"thursday", 4},
+        {"fri", 5}, {"friday", 5},
+        {"sat", 6}, {"saturday", 6},
+        {"sun", 7}, {"sunday", 7}
+    };
+    if (weekdays.contains(raw)) {
+        const int targetDow = weekdays.value(raw);
+        int daysAhead = (targetDow - referenceDate.dayOfWeek() + 7) % 7;
+        if (daysAhead == 0)
+            daysAhead = 7;
+        return referenceDate.addDays(daysAhead).toString(Qt::ISODate);
+    }
+
+    static const QRegularExpression relDaysRe("^(\\d+)d$");
+    const auto dMatch = relDaysRe.match(raw);
+    if (dMatch.hasMatch()) {
+        return referenceDate.addDays(dMatch.captured(1).toInt()).toString(Qt::ISODate);
+    }
+
+    static const QRegularExpression relWeeksRe("^(\\d+)w$");
+    const auto wMatch = relWeeksRe.match(raw);
+    if (wMatch.hasMatch()) {
+        return referenceDate.addDays(wMatch.captured(1).toInt() * 7).toString(Qt::ISODate);
+    }
+
+    const QDate explicitDate = QDate::fromString(raw, Qt::ISODate);
+    if (explicitDate.isValid())
+        return explicitDate.toString(Qt::ISODate);
+
+    return {};
+}
+
+QString Backend::formatDeadlineLabel(const QString &deadlineIso, const QDate &referenceDate) {
+    if (deadlineIso.isEmpty())
+        return {};
+    const QDate due = QDate::fromString(deadlineIso.left(10), Qt::ISODate);
+    if (!due.isValid())
+        return {};
+    const qint64 diff = referenceDate.daysTo(due);
+    if (diff == 0)
+        return QStringLiteral("Today");
+    if (diff == 1)
+        return QStringLiteral("Tomorrow");
+    if (diff > 1 && diff <= 14)
+        return QString("^%1d").arg(diff);
+    if (diff < 0)
+        return QString("Late %1d").arg(-diff);
+    return due.toString("MMM d");
+}
+
+ParsedTask Backend::parseTaskString(const QString &rawInput, const QDate &referenceDate) {
     ParsedTask result;
     const QStringList tokens = rawInput.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
     QStringList titleWords;
@@ -237,6 +388,10 @@ ParsedTask Backend::parseTaskString(const QString &rawInput) {
                 if (ok && mins > 0)
                     result.estimatedMinutes = mins;
             }
+        } else if (token.startsWith('^') && token.size() > 1) {
+            const QString parsedDue = parseDeadlineToken(token, referenceDate);
+            if (!parsedDue.isEmpty())
+                result.deadline = parsedDue;
         } else if (token.startsWith('#') && token.size() > 1) {
             const QString skill = token.mid(1).trimmed().toLower();
             if (!skill.isEmpty() && !result.skills.contains(skill))
@@ -305,26 +460,83 @@ void Backend::refresh() {
             attrMap.insert(q.value(0).toString(), q.value(1).toInt());
         }
     }
+    const Modifiers mods = computeModifiers(attrMap);
+
     m_attributes.clear();
     for (const QString &name : attrOrder) {
         if (attrMap.contains(name)) {
             QVariantMap item;
             item["name"] = name;
             item["value"] = attrMap.value(name);
+            item["effect"] = attributeEffectLabel(name, mods);
             m_attributes.append(item);
         }
     }
 
+    // Compute 7-day rolling Rhythm and comeback state
+    const QDate today = QDate::currentDate();
+    QSet<QString> keptDays;
+    QMap<QString, QString> dayKinds;
+
+    if (q.exec("SELECT day, kind FROM day_state")) {
+        while (q.next()) {
+            const QString d = q.value(0).toString();
+            const QString k = q.value(1).toString();
+            dayKinds.insert(d, k);
+            if (k == "active" || k == "rest")
+                keptDays.insert(d);
+        }
+    }
+    if (q.exec("SELECT DISTINCT date(completed_at) FROM tasks WHERE status = 'completed' AND completed_at IS NOT NULL")) {
+        while (q.next()) {
+            const QString d = q.value(0).toString();
+            if (!d.isEmpty())
+                keptDays.insert(d);
+        }
+    }
+
+    int rhythmCount = 0;
+    for (int i = 0; i < 7; ++i) {
+        const QString dStr = today.addDays(-i).toString(Qt::ISODate);
+        if (keptDays.contains(dStr))
+            ++rhythmCount;
+    }
+    m_rhythmDays = rhythmCount;
+    m_todayIsRest = (dayKinds.value(today.toString(Qt::ISODate)) == "rest");
+
+    // Comeback is active if the previous 2 days were idle AND user had prior activity AND completed < 3 tasks today
+    int completedToday = 0;
+    if (q.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = date('now')")) {
+        if (q.next())
+            completedToday = q.value(0).toInt();
+    }
+    const bool prev1Idle = !keptDays.contains(today.addDays(-1).toString(Qt::ISODate));
+    const bool prev2Idle = !keptDays.contains(today.addDays(-2).toString(Qt::ISODate));
+    bool hasAnyPriorHistory = false;
+    for (const QString &d : keptDays) {
+        if (d < today.addDays(-2).toString(Qt::ISODate)) {
+            hasAnyPriorHistory = true;
+            break;
+        }
+    }
+    m_comebackActive = (hasAnyPriorHistory && prev1Idle && prev2Idle && completedToday < 3);
+
+    // Fetch active tasks sorted by urgency (deadline first, then difficulty/priority, then newest)
     m_tasks.clear();
-    if (q.exec("SELECT t.id, t.title, c.name, t.difficulty, t.estimated_minutes "
+    if (q.exec("SELECT t.id, t.title, c.name, t.difficulty, t.estimated_minutes, COALESCE(t.deadline, '') "
                "FROM tasks t JOIN categories c ON t.category_id = c.id "
-               "WHERE t.status = 'active' ORDER BY t.priority DESC, t.id DESC")) {
+               "WHERE t.status = 'active' "
+               "ORDER BY CASE WHEN t.deadline IS NULL OR t.deadline = '' THEN 1 ELSE 0 END ASC, "
+               "t.deadline ASC, "
+               "CASE t.difficulty WHEN 'epic' THEN 4 WHEN 'hard' THEN 3 WHEN 'med' THEN 2 ELSE 1 END DESC, "
+               "t.priority DESC, t.id DESC")) {
         while (q.next()) {
             const int taskId = q.value(0).toInt();
             const QString title = q.value(1).toString();
             const QString categoryName = q.value(2).toString();
             const QString difficulty = q.value(3).toString();
             const int mins = q.value(4).toInt();
+            const QString deadlineIso = q.value(5).toString();
 
             QStringList taskSkills;
             QSqlQuery sq(db);
@@ -335,13 +547,30 @@ void Backend::refresh() {
                     taskSkills.append("#" + sq.value(0).toString());
             }
 
+            int previewXp = calculateTaskXp(difficulty, mins, completedToday, mods);
+            if (!deadlineIso.isEmpty()) {
+                const QDate due = QDate::fromString(deadlineIso.left(10), Qt::ISODate);
+                if (due.isValid()) {
+                    const qint64 daysLeft = today.daysTo(due);
+                    if (daysLeft > 0)
+                        previewXp = static_cast<int>( std::round(previewXp * (1.0 + mods.earlyBonusPct / 100.0)) );
+                    else if (daysLeft == 0)
+                        previewXp = static_cast<int>( std::round(previewXp * (1.0 + mods.onTimeBonusPct / 100.0)) );
+                }
+            }
+            if (m_comebackActive) {
+                previewXp = static_cast<int>(std::round(previewXp * mods.comebackMultiplier));
+            }
+
             QVariantMap item;
             item["id"] = taskId;
             item["title"] = title;
             item["categoryName"] = categoryName;
             item["difficulty"] = difficulty.toUpper();
             item["estimatedMinutes"] = mins;
-            item["xpReward"] = calculateTaskXp(difficulty, mins);
+            item["deadline"] = deadlineIso;
+            item["deadlineLabel"] = formatDeadlineLabel(deadlineIso, today);
+            item["xpReward"] = previewXp;
             item["skills"] = taskSkills.join(' ');
             m_tasks.append(item);
         }
@@ -377,13 +606,20 @@ bool Backend::addTask(const QString &rawSpec) {
         return false;
 
     const ParsedTask parsed = parseTaskString(rawSpec);
+    int priority = 1;
+    if (parsed.difficulty == "epic") priority = 4;
+    else if (parsed.difficulty == "hard") priority = 3;
+    else if (parsed.difficulty == "med") priority = 2;
 
     QSqlQuery q(db);
-    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes) VALUES (?, ?, ?, ?)");
+    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline) "
+              "VALUES (?, ?, ?, ?, ?, ?)");
     q.addBindValue(parsed.title);
     q.addBindValue(parsed.categoryId);
     q.addBindValue(parsed.difficulty);
     q.addBindValue(parsed.estimatedMinutes);
+    q.addBindValue(priority);
+    q.addBindValue(parsed.deadline.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(parsed.deadline));
     if (!q.exec()) {
         setErrorMessage(tr("Could not add task: %1").arg(q.lastError().text()));
         return false;
@@ -410,7 +646,11 @@ bool Backend::addTask(const QString &rawSpec) {
 
     m_selectedIndex = 0;
     refresh();
-    setStatusMessage(tr("Added quest #%1: %2").arg(taskId).arg(parsed.title));
+    if (!parsed.deadline.isEmpty()) {
+        setStatusMessage(tr("Added quest #%1: %2 (Due %3)").arg(taskId).arg(parsed.title).arg(formatDeadlineLabel(parsed.deadline)));
+    } else {
+        setStatusMessage(tr("Added quest #%1: %2").arg(taskId).arg(parsed.title));
+    }
     return true;
 }
 
@@ -427,7 +667,7 @@ bool Backend::completeTask(int taskId) {
         return false;
 
     QSqlQuery q(db);
-    q.prepare("SELECT t.title, t.difficulty, t.estimated_minutes, t.status, c.name "
+    q.prepare("SELECT t.title, t.difficulty, t.estimated_minutes, t.status, c.name, COALESCE(t.deadline, '') "
               "FROM tasks t JOIN categories c ON t.category_id = c.id WHERE t.id = ?");
     q.addBindValue(taskId);
     if (!q.exec() || !q.next())
@@ -438,8 +678,16 @@ bool Backend::completeTask(int taskId) {
     const int estimatedMinutes = q.value(2).toInt();
     const QString status = q.value(3).toString();
     const QString categoryName = q.value(4).toString();
+    const QString deadlineIso = q.value(5).toString();
     if (status == "completed")
         return false;
+
+    QMap<QString, int> attrMap;
+    if (q.exec("SELECT attribute_name, value FROM player_attributes")) {
+        while (q.next())
+            attrMap.insert(q.value(0).toString(), q.value(1).toInt());
+    }
+    const Modifiers mods = computeModifiers(attrMap);
 
     int dailyCompleted = 0;
     if (q.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = date('now')")) {
@@ -447,7 +695,56 @@ bool Backend::completeTask(int taskId) {
             dailyCompleted = q.value(0).toInt();
     }
 
-    const int xpGained = calculateTaskXp(difficulty, estimatedMinutes, dailyCompleted);
+    int xpGained = calculateTaskXp(difficulty, estimatedMinutes, dailyCompleted, mods);
+    QJsonObject appliedMods;
+    appliedMods["base_with_stats"] = xpGained;
+    appliedMods["fatigue_threshold"] = mods.fatigueThreshold;
+    appliedMods["daily_index"] = dailyCompleted + 1;
+
+    // Deadline bonus (early or on-time; never a penalty when late)
+    QString bonusTag;
+    if (!deadlineIso.isEmpty()) {
+        const QDate due = QDate::fromString(deadlineIso.left(10), Qt::ISODate);
+        const QDate today = QDate::currentDate();
+        if (due.isValid()) {
+            const qint64 daysLeft = today.daysTo(due);
+            if (daysLeft > 0) {
+                xpGained = static_cast<int>(std::round(xpGained * (1.0 + mods.earlyBonusPct / 100.0)));
+                appliedMods["deadline_bonus_pct"] = mods.earlyBonusPct;
+                bonusTag = tr(" • Early +%1%").arg(mods.earlyBonusPct);
+            } else if (daysLeft == 0) {
+                xpGained = static_cast<int>(std::round(xpGained * (1.0 + mods.onTimeBonusPct / 100.0)));
+                appliedMods["deadline_bonus_pct"] = mods.onTimeBonusPct;
+                bonusTag = tr(" • On-Time +%1%").arg(mods.onTimeBonusPct);
+            }
+        }
+    }
+
+    // Comeback bonus if returning from 2+ idle days
+    if (m_comebackActive) {
+        xpGained = static_cast<int>(std::round(xpGained * mods.comebackMultiplier));
+        appliedMods["comeback_multiplier"] = mods.comebackMultiplier;
+        bonusTag += tr(" • Comeback ×%1").arg(QString::number(mods.comebackMultiplier, 'f', 2));
+    }
+
+    // Novelty bonus if task has a brand-new skill with 0 XP
+    bool hasNovelSkill = false;
+    QSqlQuery nsq(db);
+    nsq.prepare("SELECT s.xp FROM skills s JOIN task_skills ts ON s.id = ts.skill_id WHERE ts.task_id = ?");
+    nsq.addBindValue(taskId);
+    if (nsq.exec()) {
+        while (nsq.next()) {
+            if (nsq.value(0).toInt() == 0) {
+                hasNovelSkill = true;
+                break;
+            }
+        }
+    }
+    if (hasNovelSkill) {
+        xpGained = static_cast<int>(std::round(xpGained * (1.0 + mods.noveltyBonusPct / 100.0)));
+        appliedMods["novelty_bonus_pct"] = mods.noveltyBonusPct;
+    }
+
     const QMap<QString, int> attrGains = calculateAttributeGains(categoryName, difficulty, estimatedMinutes);
 
     if (!q.exec("SELECT total_xp, level FROM player WHERE id = 1") || !q.next())
@@ -485,7 +782,7 @@ bool Backend::completeTask(int taskId) {
         aq.exec();
     }
 
-    // Award XP to linked skills
+    // Award XP to linked skills using MASTERY-scaled skillXpPerLevel
     QSqlQuery sq(db);
     sq.prepare("SELECT skill_id FROM task_skills WHERE task_id = ?");
     sq.addBindValue(taskId);
@@ -493,9 +790,10 @@ bool Backend::completeTask(int taskId) {
         while (sq.next()) {
             const int skillId = sq.value(0).toInt();
             QSqlQuery suq(db);
-            suq.prepare("UPDATE skills SET xp = xp + ?, level = 1 + ((xp + ?) / 100) WHERE id = ?");
+            suq.prepare("UPDATE skills SET xp = xp + ?, level = 1 + ((xp + ?) / ?) WHERE id = ?");
             suq.addBindValue(xpGained);
             suq.addBindValue(xpGained);
+            suq.addBindValue(mods.skillXpPerLevel);
             suq.addBindValue(skillId);
             suq.exec();
         }
@@ -506,24 +804,57 @@ bool Backend::completeTask(int taskId) {
     tq.addBindValue(taskId);
     tq.exec();
 
+    QSqlQuery dq(db);
+    dq.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active') "
+               "ON CONFLICT(day) DO UPDATE SET kind = 'active'");
+    dq.addBindValue(QDate::currentDate().toString(Qt::ISODate));
+    dq.exec();
+
     QJsonObject gainsObj;
     for (auto it = attrGains.begin(); it != attrGains.end(); ++it) {
         gainsObj.insert(it.key(), it.value());
     }
     QSqlQuery eq(db);
-    eq.prepare("INSERT INTO xp_events (task_id, event_type, xp_amount, attribute_gains) VALUES (?, 'task_complete', ?, ?)");
+    eq.prepare("INSERT INTO xp_events (task_id, event_type, xp_amount, attribute_gains, modifiers_json) "
+               "VALUES (?, 'task_complete', ?, ?, ?)");
     eq.addBindValue(taskId);
     eq.addBindValue(xpGained);
     eq.addBindValue(QString::fromUtf8(QJsonDocument(gainsObj).toJson(QJsonDocument::Compact)));
+    eq.addBindValue(QString::fromUtf8(QJsonDocument(appliedMods).toJson(QJsonDocument::Compact)));
     eq.exec();
 
     db.commit();
     refresh();
 
     if (leveledUp) {
-        setStatusMessage(tr("LEVEL UP! Reached Level %1 (Rank %2) • +%3 XP").arg(currentLvl).arg(newRank).arg(xpGained));
+        setStatusMessage(tr("LEVEL UP! Reached Level %1 (Rank %2) • +%3 XP%4").arg(currentLvl).arg(newRank).arg(xpGained).arg(bonusTag));
     } else {
-        setStatusMessage(tr("Completed \"%1\" • +%2 XP").arg(title).arg(xpGained));
+        setStatusMessage(tr("Completed \"%1\" • +%2 XP%3").arg(title).arg(xpGained).arg(bonusTag));
+    }
+    return true;
+}
+
+bool Backend::toggleRestDay() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    const QString todayIso = QDate::currentDate().toString(Qt::ISODate);
+    QSqlQuery q(db);
+
+    if (m_todayIsRest) {
+        q.prepare("DELETE FROM day_state WHERE day = ? AND kind = 'rest'");
+        q.addBindValue(todayIso);
+        q.exec();
+        refresh();
+        setStatusMessage(tr("Rest day cleared for today (Rhythm %1/7)").arg(m_rhythmDays));
+    } else {
+        q.prepare("INSERT INTO day_state (day, kind, note) VALUES (?, 'rest', 'Declared rest day') "
+                  "ON CONFLICT(day) DO UPDATE SET kind = 'rest'");
+        q.addBindValue(todayIso);
+        q.exec();
+        refresh();
+        setStatusMessage(tr("Rest day declared — Rhythm preserved (%1/7 days)").arg(m_rhythmDays));
     }
     return true;
 }
@@ -602,6 +933,13 @@ bool Backend::undoLastEvent() {
         aq.exec();
     }
 
+    QMap<QString, int> updatedAttrs;
+    if (q.exec("SELECT attribute_name, value FROM player_attributes")) {
+        while (q.next())
+            updatedAttrs.insert(q.value(0).toString(), q.value(1).toInt());
+    }
+    const Modifiers mods = computeModifiers(updatedAttrs);
+
     if (!taskIdVar.isNull()) {
         const int taskId = taskIdVar.toInt();
         QSqlQuery tq(db);
@@ -616,9 +954,10 @@ bool Backend::undoLastEvent() {
             while (sq.next()) {
                 const int skillId = sq.value(0).toInt();
                 QSqlQuery suq(db);
-                suq.prepare("UPDATE skills SET xp = MAX(0, xp - ?), level = 1 + (MAX(0, xp - ?) / 100) WHERE id = ?");
+                suq.prepare("UPDATE skills SET xp = MAX(0, xp - ?), level = 1 + (MAX(0, xp - ?) / ?) WHERE id = ?");
                 suq.addBindValue(xpAmount);
                 suq.addBindValue(xpAmount);
+                suq.addBindValue(mods.skillXpPerLevel);
                 suq.addBindValue(skillId);
                 suq.exec();
             }
@@ -644,5 +983,36 @@ QVariantMap Backend::statusJson() const {
     out["required_xp"] = m_requiredXp;
     out["percentage"] = m_xpPercentage;
     out["active_tasks"] = m_tasks.size();
+    out["rhythm_days"] = m_rhythmDays;
+    out["today_is_rest"] = m_todayIsRest;
+    out["comeback_active"] = m_comebackActive;
     return out;
+}
+
+QVariantMap Backend::simulateReplay() const {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QVariantMap result;
+    int eventsCount = 0;
+    int recordedTotalXp = 0;
+    int baselineTotalXp = 0;
+
+    QSqlQuery q(db);
+    if (q.exec("SELECT e.xp_amount, COALESCE(t.difficulty, 'med'), COALESCE(t.estimated_minutes, 30) "
+               "FROM xp_events e LEFT JOIN tasks t ON e.task_id = t.id "
+               "WHERE e.event_type = 'task_complete' ORDER BY e.id ASC")) {
+        while (q.next()) {
+            ++eventsCount;
+            recordedTotalXp += q.value(0).toInt();
+            baselineTotalXp += calculateTaskXp(q.value(1).toString(), q.value(2).toInt(), 0, Modifiers{});
+        }
+    }
+
+    result["events_replayed"] = eventsCount;
+    result["recorded_xp_sum"] = recordedTotalXp;
+    result["baseline_xp_sum"] = baselineTotalXp;
+    result["modifier_delta_xp"] = recordedTotalXp - baselineTotalXp;
+    result["current_level"] = m_level;
+    result["current_rank"] = m_rank;
+    result["rhythm_days"] = m_rhythmDays;
+    return result;
 }

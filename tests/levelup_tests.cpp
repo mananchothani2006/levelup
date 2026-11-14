@@ -1108,11 +1108,29 @@ private slots:
         QCOMPARE(code, 0);
         QVERIFY(undoObj.value("ok").toBool());
 
-        // 5. Phase 2 CLI subcommands: log, quests, director, hook
+        // 5. Phase 2 CLI subcommands: log, quests, director, bank, hook
         const QJsonObject logObj = QJsonDocument::fromJson(
             runCliCmd({"log", "Shipped CLI feature @work !med ~30m #cli &Release-v2", "--json"}, &code)).object();
         QCOMPARE(code, 0);
         QVERIFY(logObj.value("ok").toBool());
+
+        const QJsonObject questAddObj = QJsonDocument::fromJson(
+            runCliCmd({"quests", "add", "Backend Mastery", "main", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(questAddObj.value("ok").toBool());
+        const int cliArcId = questAddObj.value("id").toInt();
+        QVERIFY(cliArcId > 0);
+
+        const QJsonObject questsListObj = QJsonDocument::fromJson(
+            runCliCmd({"quests", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        // Note: &Release-v2 auto-completed (+100 XP) when its sole task was logged via `levelup log`, leaving "Backend Mastery" active!
+        QCOMPARE(questsListObj.value("quest_arcs").toArray().size(), 1);
+
+        const QJsonObject questDelObj = QJsonDocument::fromJson(
+            runCliCmd({"quests", "delete", QString::number(cliArcId), "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(questDelObj.value("ok").toBool());
 
         const QJsonObject dirObj = QJsonDocument::fromJson(
             runCliCmd({"director", "list", "--json"}, &code)).object();
@@ -1120,10 +1138,20 @@ private slots:
         QVERIFY(!dirObj.value("guna_state").toString().isEmpty());
         QVERIFY(dirObj.value("offers").toArray().size() >= 1);
 
+        const QJsonObject disObj = QJsonDocument::fromJson(
+            runCliCmd({"director", "dismiss", "0", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(disObj.value("ok").toBool());
+
         const QJsonObject accObj = QJsonDocument::fromJson(
             runCliCmd({"director", "accept", "0", "--json"}, &code)).object();
         QCOMPARE(code, 0);
         QVERIFY(accObj.value("ok").toBool());
+
+        // Bank partial credit via CLI on taskId (which has tracked time from step 3, or after logging time)
+        // First try banking when tracked time < 60s -> returns exit code 1
+        runCliCmd({"bank", QString::number(taskId), "--json"}, &code);
+        QCOMPARE(code, 1);
 
         QDir(dir.path()).mkpath("repo/.git/hooks");
         const QString repoPath = dir.filePath("repo");
@@ -1131,6 +1159,11 @@ private slots:
             runCliCmd({"hook", "install", repoPath, "--json"}, &code)).object();
         QCOMPARE(code, 0);
         QVERIFY(hookInstallObj.value("installed").toBool());
+
+        const QJsonObject hookStatusObj = QJsonDocument::fromJson(
+            runCliCmd({"hook", "status", repoPath, "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(hookStatusObj.value("installed").toBool());
 
         const QJsonObject hookRemoveObj = QJsonDocument::fromJson(
             runCliCmd({"hook", "remove", repoPath, "--json"}, &code)).object();
@@ -1347,6 +1380,395 @@ private slots:
         QVERIFY(Backend::removeGitHook(repoDir, &hookMsg));
         QVERIFY(!Backend::isGitHookInstalled(repoDir));
         QVERIFY(QFile::exists(hookFile)); // preserved because 'echo existing hook' was present!
+    }
+
+    void phase2SideQuestQuietExpiryAndArcEdgeCases()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Input boundary checks (Black-box): empty/whitespace title rejected, invalid questType defaults to "MAIN", negative xpReward clamps to 0
+        QCOMPARE(backend.addQuestArc("   ", "main", 100), -1);
+        const int customArcId = backend.addQuestArc("Custom Arc", "unknown_type", -50);
+        QVERIFY(customArcId > 0);
+        QCOMPARE(backend.questArcs().first().toMap().value("questType").toString(), QString("MAIN"));
+        QCOMPARE(backend.questArcs().first().toMap().value("xpReward").toInt(), 0);
+
+        // Case-insensitive duplicate arc returns the existing active arc ID instead of duplicating
+        QCOMPARE(backend.addQuestArc("custom arc", "main", 100), customArcId);
+        QCOMPARE(backend.questArcs().size(), 1);
+
+        // 2. Create a Side Quest with default 24h expiration and another Side Quest that has already expired
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const int futureSideId = backend.addQuestArc("Opportunistic Read", "side", 50);
+        QVERIFY(futureSideId > 0);
+
+        bool foundFutureSide = false;
+        for (const QVariant &v : backend.questArcs()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("id").toInt() == futureSideId) {
+                foundFutureSide = true;
+                QCOMPARE(m.value("questType").toString(), QString("SIDE"));
+                QVERIFY(m.value("expiresAt").toLongLong() >= now + 86000);
+            }
+        }
+        QVERIFY(foundFutureSide);
+
+        // Create an active task and link it to a Side Quest whose expires_at is in the past
+        QVERIFY(backend.addTask("Linked Side Task @personal !easy ~15m"));
+        const int linkedTaskId = backend.tasks().first().toMap().value("id").toInt();
+        const int expiredSideId = backend.addQuestArc("Expired Sprint", "side", 50, now + 3600);
+        QVERIFY(expiredSideId > 0);
+        QVERIFY(backend.assignTaskToQuestArc(linkedTaskId, expiredSideId));
+        QCOMPARE(backend.tasks().first().toMap().value("questId").toInt(), expiredSideId);
+
+        // Backdate expires_at in SQLite (White-box) and refresh -> verify quiet expiration with zero penalty!
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "side_expiry_test");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE quests SET expires_at = ? WHERE id = ?");
+            q.addBindValue(now - 60);
+            q.addBindValue(expiredSideId);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("side_expiry_test");
+
+        backend.refresh();
+
+        // Expired side quest is no longer in active questArcs, linked task is unlinked and unharmed, totalXp == 0
+        for (const QVariant &v : backend.questArcs()) {
+            QVERIFY(v.toMap().value("id").toInt() != expiredSideId);
+        }
+        QCOMPARE(backend.tasks().first().toMap().value("questId").toInt(), -1);
+        QCOMPARE(backend.totalXp(), 0);
+
+        // White-box verification: director_log recorded outcome = 'expired' for "Expired Sprint"
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "side_expiry_verify");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("SELECT outcome FROM director_log WHERE title = ?");
+            q.addBindValue(QString("Expired Sprint"));
+            QVERIFY(q.exec() && q.next());
+            QCOMPARE(q.value(0).toString(), QString("expired"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("side_expiry_verify");
+
+        // Re-creating a quest arc with the same title ("Expired Sprint") after expiry succeeds with a new ID
+        const int recreatedId = backend.addQuestArc("Expired Sprint", "main", 100);
+        QVERIFY(recreatedId > expiredSideId);
+
+        // 3. Test assignTaskToQuestArc and deleteQuestArc edge cases
+        QVERIFY(!backend.assignTaskToQuestArc(-1, recreatedId));
+        QVERIFY(!backend.assignTaskToQuestArc(99999, recreatedId));
+        QVERIFY(backend.assignTaskToQuestArc(linkedTaskId, recreatedId));
+        QCOMPARE(backend.tasks().first().toMap().value("questTitle").toString(), QString("Expired Sprint"));
+
+        // Unassigning via questId = 0 clears quest_id
+        QVERIFY(backend.assignTaskToQuestArc(linkedTaskId, 0));
+        QCOMPARE(backend.tasks().first().toMap().value("questId").toInt(), -1);
+
+        // Re-assign and then delete the arc -> task survives with questId == -1
+        QVERIFY(backend.assignTaskToQuestArc(linkedTaskId, recreatedId));
+        QVERIFY(!backend.deleteQuestArc(-1));
+        QVERIFY(!backend.deleteQuestArc(99999));
+        QVERIFY(backend.deleteQuestArc(recreatedId));
+        QCOMPARE(backend.tasks().size(), 1);
+        QCOMPARE(backend.tasks().first().toMap().value("questId").toInt(), -1);
+    }
+
+    void phase2DhyanaBreakdownAndTrimEdgeCases()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        QVERIFY(backend.addTask("Quest Alpha @academics !hard ~60m"));
+        const int alphaId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.addTask("Quest Beta @work !med ~30m"));
+        int betaId = -1;
+        for (const QVariant &v : backend.tasks()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("title").toString() == "Quest Beta")
+                betaId = m.value("id").toInt();
+        }
+        QVERIFY(betaId > 0);
+
+        // 1. Log two Dhyana sessions on Quest Alpha (15m = 900s and 25m = 1500s -> total 40m = 2400s)
+        QVERIFY(backend.startQuestSession(alphaId));
+        QVERIFY(backend.stopSession(alphaId, 900));
+        QVERIFY(backend.startQuestSession(alphaId));
+        QVERIFY(backend.stopSession(alphaId, 1500));
+
+        // Log one Dhyana session on Quest Beta (30m = 1800s) and one unassigned screen session (10m = 600s)
+        QVERIFY(backend.startQuestSession(betaId));
+        QVERIFY(backend.stopSession(betaId, 1800));
+        QVERIFY(backend.startScreenSession("endless", 0, -1));
+        QVERIFY(backend.stopSession(-1, 600));
+
+        // 2. Verify questTimeBreakdown aggregates per-quest sessions accurately
+        QCOMPARE(backend.questTimeBreakdown().size(), 2);
+        QVariantMap alphaRow;
+        QVariantMap betaRow;
+        for (const QVariant &v : backend.questTimeBreakdown()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == alphaId)
+                alphaRow = m;
+            else if (m.value("taskId").toInt() == betaId)
+                betaRow = m;
+        }
+        QCOMPARE(alphaRow.value("sessionCount").toInt(), 2);
+        QCOMPARE(alphaRow.value("trackedSecs").toInt(), 2400);
+        QCOMPARE(alphaRow.value("trackedMinutes").toInt(), 40);
+        QCOMPARE(alphaRow.value("status").toString(), QString("active"));
+
+        QCOMPARE(betaRow.value("sessionCount").toInt(), 1);
+        QCOMPARE(betaRow.value("trackedSecs").toInt(), 1800);
+        QCOMPARE(betaRow.value("trackedMinutes").toInt(), 30);
+
+        // 3. Complete Quest Alpha with "waste_pct" focus (35% waste) -> verify breakdown reflects completed status & effectiveSecs
+        QVERIFY(backend.completeTaskWithFocus(alphaId, "waste_pct", 35.0));
+        for (const QVariant &v : backend.questTimeBreakdown()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == alphaId)
+                alphaRow = m;
+        }
+        QCOMPARE(alphaRow.value("status").toString(), QString("completed"));
+        QCOMPARE(alphaRow.value("wastePct").toInt(), 35);
+        QCOMPARE(alphaRow.value("effectiveSecs").toInt(), 1560); // round(2400 * 0.65)
+
+        // 4. Test trimSession boundary cases:
+        //    - Invalid session IDs return false
+        QVERIFY(!backend.trimSession(-1, 10));
+        QVERIFY(!backend.trimSession(99999, 10));
+
+        //    - Find Quest Beta's session ID and the unassigned session ID
+        int betaSid = -1;
+        int unassignedSid = -1;
+        for (const QVariant &v : backend.recentSessions()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == betaId)
+                betaSid = m.value("id").toInt();
+            else if (m.value("taskId").toInt() == -1)
+                unassignedSid = m.value("id").toInt();
+        }
+        QVERIFY(betaSid > 0 && unassignedSid > 0);
+
+        //    - Trimming Beta's session with <= 0 minutes returns false; trimming to 1 minute sets trackedSecs to 60s
+        QVERIFY(!backend.trimSession(betaSid, -5));
+        QVERIFY(!backend.trimSession(betaSid, 0));
+        QVERIFY(backend.trimSession(betaSid, 1));
+        for (const QVariant &v : backend.questTimeBreakdown()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == betaId)
+                betaRow = m;
+        }
+        QCOMPARE(betaRow.value("trackedSecs").toInt(), 60);
+
+        //    - Expanding Beta's session to 45 minutes (2700s) updates Beta's trackedSecs to 2700s
+        QVERIFY(backend.trimSession(betaSid, 45));
+        for (const QVariant &v : backend.questTimeBreakdown()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == betaId)
+                betaRow = m;
+        }
+        QCOMPARE(betaRow.value("trackedSecs").toInt(), 2700);
+
+        //    - Trimming an unassigned session works cleanly without affecting Quest Beta's trackedSecs
+        QVERIFY(backend.trimSession(unassignedSid, 15));
+        for (const QVariant &v : backend.questTimeBreakdown()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("taskId").toInt() == betaId)
+                betaRow = m;
+        }
+        QCOMPARE(betaRow.value("trackedSecs").toInt(), 2700);
+    }
+
+    void phase2DirectorAllReasonsAndGunaTransitions()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Out-of-bounds accept/dismiss indices return false (Black-box)
+        QVERIFY(!backend.acceptDirectorOffer(-1));
+        QVERIFY(!backend.acceptDirectorOffer(99));
+        QVERIFY(!backend.dismissDirectorOffer(-1));
+        QVERIFY(!backend.dismissDirectorOffer(99));
+
+        // 2. Test "comeback" reason: when user had prior day_state activity (> 2 days ago) and prev 2 days were idle
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "director_matrix_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("INSERT OR REPLACE INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(QDate::currentDate().addDays(-4).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+
+            // Insert a skill (#rust) with 0 active tasks so it triggers "stalled_skill"
+            q.prepare("INSERT INTO skills (name, xp, level) VALUES ('rust', 50, 1)");
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("director_matrix_seed");
+
+        // Also add a task due tomorrow with 0 tracked_secs to trigger the "deadline" Director rule
+        QVERIFY(backend.addTask("Submit Compiler Paper @academics !hard ~60m ^tomorrow"));
+
+        // Verify Director generates at most 3 offers, and includes comeback, attr_gap, and stalled_skill / deadline
+        QVERIFY(backend.directorOffers().size() <= 3);
+        QCOMPARE(backend.directorOffers().first().toMap().value("reason").toString(), QString("comeback"));
+
+        // Dismiss "comeback" and "attr_gap" so "stalled_skill" and "deadline" surface into the top 3 window
+        QVERIFY(backend.dismissDirectorOffer(0));
+        bool sawStalledSkill = false;
+        bool sawDeadline = false;
+        for (const QVariant &v : backend.directorOffers()) {
+            const QString r = v.toMap().value("reason").toString();
+            if (r == "stalled_skill")
+                sawStalledSkill = true;
+            if (r == "deadline")
+                sawDeadline = true;
+        }
+        QVERIFY(sawStalledSkill);
+        QVERIFY(sawDeadline);
+
+        // 3. Test Rajas transition via 6 active days + 0 rest days in 7-day window (even when dailyDoneCount < fatigueThreshold)
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "director_rajas_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            const QDate today = QDate::currentDate();
+            for (int d = 0; d < 6; ++d) {
+                q.prepare("INSERT OR REPLACE INTO day_state (day, kind) VALUES (?, 'active')");
+                q.addBindValue(today.addDays(-d).toString(Qt::ISODate));
+                QVERIFY(q.exec());
+            }
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("director_rajas_seed");
+        backend.refresh();
+
+        QCOMPARE(backend.gunaState(), QString("Rajas"));
+        bool sawRecovery = false;
+        for (const QVariant &v : backend.directorOffers()) {
+            if (v.toMap().value("reason").toString() == "recovery")
+                sawRecovery = true;
+        }
+        QVERIFY(sawRecovery);
+    }
+
+    void phase2PartialCreditMultiStageAndUndo()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        // 1. Reject invalid task IDs and tasks with < 60s tracked time
+        QVERIFY(!backend.claimPartialCredit(-1));
+        QVERIFY(!backend.claimPartialCredit(99999));
+
+        QVERIFY(backend.addTask("Distributed Consensus Engine @work !epic ~60m"));
+        const int taskId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.stopSession(taskId, 45)); // Only 45s (< 60s minimum)
+        QVERIFY(!backend.claimPartialCredit(taskId));
+
+        // 2. Stage 1: Add 855s -> total 900s (15m). For !epic (150 XP), floor(150 * sqrt(15/30)) = 106 XP
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.stopSession(taskId, 855));
+        QCOMPARE(backend.tasks().first().toMap().value("unbankedPartialXp").toInt(), 106);
+        QVERIFY(backend.claimPartialCredit(taskId));
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 6); // 106 XP total -> Level 2, 6 XP
+
+        // 3. Stage 2: Log another 900s -> total 1800s (30m). Full 30m !epic XP = 150 XP; unbanked delta = 150 - 106 = 44 XP
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.stopSession(taskId, 900));
+        QCOMPARE(backend.tasks().first().toMap().value("unbankedPartialXp").toInt(), 44);
+        QVERIFY(backend.claimPartialCredit(taskId));
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 50); // 150 XP total -> Level 2, 50 XP
+
+        // 4. Stage 3: Complete with "adrift" focus (65% waste on 1800s -> 630s effective, whose raw XP < 150 already banked)
+        //    Completion floors remaining XP at 5 XP and never subtracts already-banked XP!
+        QVERIFY(backend.completeTaskWithFocus(taskId, "adrift", 0));
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 55); // 150 + 5 minimum completion floor = 155 XP
+
+        // Cannot bank partial credit on a completed task
+        QVERIFY(!backend.claimPartialCredit(taskId));
+
+        // 5. Stage 4: Multi-step undo across task_complete and both partial_credit events!
+        QVERIFY(backend.undoLastEvent()); // Undoes task_complete (-5 XP), task becomes active again with partialXpAwarded = 150
+        QCOMPARE(backend.totalXp(), 50);
+        QCOMPARE(backend.tasks().size(), 1);
+        QCOMPARE(backend.tasks().first().toMap().value("partialXpAwarded").toInt(), 150);
+
+        QVERIFY(backend.undoLastEvent()); // Undoes 2nd partial_credit (-44 XP) -> partialXpAwarded = 106
+        QCOMPARE(backend.totalXp(), 6);
+        QCOMPARE(backend.tasks().first().toMap().value("partialXpAwarded").toInt(), 106);
+
+        QVERIFY(backend.undoLastEvent()); // Undoes 1st partial_credit (-106 XP) -> Level 1, 0 XP, partialXpAwarded = 0
+        QCOMPARE(backend.level(), 1);
+        QCOMPARE(backend.totalXp(), 0);
+        QCOMPARE(backend.tasks().first().toMap().value("partialXpAwarded").toInt(), 0);
+    }
+
+    void phase2QmlOverlaysShortcutsAndBindings()
+    {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("levelup.db"));
+
+        // Seed an active Main Quest arc (&System-Design) and a task with a logged Dhyana session
+        QVERIFY(backend.addQuestArc("System Design", "main", 100) > 0);
+        QVERIFY(backend.addTask("Write Raft Lab @academics !hard ~60m &System-Design"));
+        const int tid = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(tid));
+        QVERIFY(backend.stopSession(tid, 1800));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().first();
+        QObject *taskInput = win->findChild<QObject *>("taskInput");
+        QVERIFY(taskInput != nullptr);
+
+        // 1. Verify QML overlay visibility properties toggle cleanly
+        QCOMPARE(win->property("questsVisible").toBool(), false);
+        win->setProperty("questsVisible", true);
+        QCOMPARE(win->property("questsVisible").toBool(), true);
+        win->setProperty("questsVisible", false);
+
+        QCOMPARE(win->property("dhyanaVisible").toBool(), false);
+        win->setProperty("dhyanaVisible", true);
+        QCOMPARE(win->property("dhyanaVisible").toBool(), true);
+        win->setProperty("dhyanaVisible", false);
+
+        // 2. Verify &arc ghost text and Tab-completion against backend.questArcs
+        QVariant ghost;
+        QVERIFY(QMetaObject::invokeMethod(
+            win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost),
+            Q_ARG(QVariant, "Implement Paxos @academics !hard ~45m ^today #dist &Sys")));
+        QCOMPARE(ghost.toString(), QString("tem-Design"));
+
+        taskInput->setProperty("text", "Implement Paxos @academics !hard ~45m ^today #dist &Sys");
+        QVERIFY(QMetaObject::invokeMethod(win, "applyTabCompletion"));
+        QCOMPARE(taskInput->property("text").toString(),
+                 QString("Implement Paxos @academics !hard ~45m ^today #dist &System-Design"));
     }
 
     void deleteQuestAndSelectionNavigation()

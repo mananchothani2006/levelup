@@ -94,5 +94,12 @@
   "Autocomplete or cycle @category, !difficulty, ~time, ^deadline, #skill, &arc": "Autoudfyld eller skift @category, !difficulty, ~time, ^deadline, #skill, &arc",
   "Open Main Quest Arcs & Director (M), Accept offer (Y), Dismiss offer (N)": "Åbn hovedmissionsbuer og direktør (M), acceptér tilbud (Y), afvis tilbud (N)",
   "Complete selected quest (Space/C) or Bank partial XP from tracked time (B)": "Fuldfør valgt mission (Space/C) eller gem delvis XP fra registreret tid (B)",
-  "Format: Title @category !difficulty ~time ^deadline #skill &arc\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d  •  &arc-name links to a Main Quest": "Format: Titel @kategori !sværhedsgrad ~tid ^frist #færdighed &bue\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d  •  &bue-navn tilknytter til en hovedmission"
+  "Format: Title @category !difficulty ~time ^deadline #skill &arc\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d  •  &arc-name links to a Main Quest": "Format: Titel @kategori !sværhedsgrad ~tid ^frist #færdighed &bue\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d  •  &bue-navn tilknytter til en hovedmission",
+  "PER-QUEST TIME BREAKDOWN": "TIDSFORDELING PR. MISSION",
+  "  [Done]": "  [Fuldført]",
+  "%1 sess • %2 / ~%3m": "%1 sess • %2 / ~%3m",
+  "No per-quest time logged yet": "Ingen tid registreret pr. mission endnu",
+  "Side (24h)": "Side (24t)",
+  "  [SIDE · 24h]": "  [SIDE · 24t]",
+  "  [MAIN]": "  [HOVED]"
 }

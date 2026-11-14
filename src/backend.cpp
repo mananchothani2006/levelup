@@ -645,6 +645,39 @@ void Backend::refresh() {
     refreshDhyanaState();
 
     QSqlQuery q(db);
+
+    // Quietly expire opportunistic Side Quests whose expires_at window has elapsed (no failure penalty)
+    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
+    QSqlQuery expQ(db);
+    expQ.prepare("SELECT id, title FROM quests WHERE status = 'active' "
+                 "AND (dismissed_at IS NULL OR dismissed_at = 0) "
+                 "AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?");
+    expQ.addBindValue(nowSecs);
+    if (expQ.exec()) {
+        while (expQ.next()) {
+            const int expId = expQ.value(0).toInt();
+            const QString expTitle = expQ.value(1).toString();
+
+            QSqlQuery markExp(db);
+            markExp.prepare("UPDATE quests SET dismissed_at = ? WHERE id = ?");
+            markExp.addBindValue(nowSecs);
+            markExp.addBindValue(expId);
+            markExp.exec();
+
+            QSqlQuery unlinkQ(db);
+            unlinkQ.prepare("UPDATE tasks SET quest_id = NULL WHERE quest_id = ? AND status = 'active'");
+            unlinkQ.addBindValue(expId);
+            unlinkQ.exec();
+
+            QSqlQuery logExp(db);
+            logExp.prepare("INSERT INTO director_log (offered_at, reason, quest_id, title, outcome) "
+                           "VALUES (?, 'side_quest', ?, ?, 'expired')");
+            logExp.addBindValue(nowSecs);
+            logExp.addBindValue(expId);
+            logExp.addBindValue(expTitle);
+            logExp.exec();
+        }
+    }
     if (q.exec("SELECT level, rank, total_xp FROM player WHERE id = 1") && q.next()) {
         m_level = q.value(0).toInt();
         m_rank = q.value(1).toString();
@@ -886,6 +919,49 @@ void Backend::refresh() {
         }
     }
 
+    // Phase 2: Per-quest time breakdown for Dhyana v2
+    m_questTimeBreakdown.clear();
+    if (q.exec("SELECT t.id, t.title, c.name, t.status, t.estimated_minutes, "
+               "COALESCE(t.tracked_secs, 0), COALESCE(t.effective_secs, 0), COALESCE(t.waste_pct, 0.0), "
+               "COALESCE(t.partial_xp_awarded, 0), "
+               "(SELECT COUNT(*) FROM dhyana_sessions s WHERE s.task_id = t.id AND s.ended_at IS NOT NULL) AS sess_count "
+               "FROM tasks t JOIN categories c ON t.category_id = c.id "
+               "WHERE COALESCE(t.tracked_secs, 0) > 0 "
+               "   OR EXISTS (SELECT 1 FROM dhyana_sessions s2 WHERE s2.task_id = t.id AND s2.ended_at IS NOT NULL) "
+               "ORDER BY COALESCE(t.tracked_secs, 0) DESC, t.id DESC LIMIT 8")) {
+        while (q.next()) {
+            const int tid = q.value(0).toInt();
+            const QString tTitle = q.value(1).toString();
+            const QString catName = q.value(2).toString();
+            const QString st = q.value(3).toString();
+            const int estMins = std::max(1, q.value(4).toInt());
+            const int storedTracked = q.value(5).toInt();
+            const int storedEff = q.value(6).toInt();
+            const double wastePct = q.value(7).toDouble();
+            const int partialXp = q.value(8).toInt();
+            const int sessCount = q.value(9).toInt();
+            const bool isTiming = (m_dhyanaSessionId > 0 && m_dhyanaTaskId == tid);
+            const int totalTrackedSecs = storedTracked + (isTiming ? m_dhyanaElapsedSecs : 0);
+            const int effSecs = (storedEff > 0) ? storedEff : totalTrackedSecs;
+
+            QVariantMap bItem;
+            bItem["taskId"] = tid;
+            bItem["title"] = tTitle;
+            bItem["categoryName"] = catName;
+            bItem["status"] = st;
+            bItem["sessionCount"] = sessCount;
+            bItem["estimatedMinutes"] = estMins;
+            bItem["trackedSecs"] = totalTrackedSecs;
+            bItem["trackedMinutes"] = std::max(1, (totalTrackedSecs + 30) / 60);
+            bItem["trackedLabel"] = formatDurationClock(totalTrackedSecs);
+            bItem["effectiveSecs"] = effSecs;
+            bItem["effectiveMinutes"] = std::max(1, (effSecs + 30) / 60);
+            bItem["wastePct"] = wastePct;
+            bItem["partialXpAwarded"] = partialXp;
+            m_questTimeBreakdown.append(bItem);
+        }
+    }
+
     refreshQuestArcsAndDirector(attrMap, mods);
 
     if (m_tasks.isEmpty()) {
@@ -905,8 +981,8 @@ void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, con
 
     m_questArcs.clear();
     QSqlQuery qq(db);
-    if (qq.exec("SELECT id, title, quest_type, xp_reward, COALESCE(source, 'user'), COALESCE(focus_attribute, '') "
-                "FROM quests WHERE status = 'active' "
+    if (qq.exec("SELECT id, title, quest_type, xp_reward, COALESCE(source, 'user'), COALESCE(focus_attribute, ''), COALESCE(expires_at, 0) "
+                "FROM quests WHERE status = 'active' AND (dismissed_at IS NULL OR dismissed_at = 0) "
                 "ORDER BY CASE quest_type WHEN 'main' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END ASC, id DESC")) {
         while (qq.next()) {
             const int qid = qq.value(0).toInt();
@@ -915,6 +991,7 @@ void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, con
             const int qReward = qq.value(3).toInt();
             const QString qSource = qq.value(4).toString();
             const QString qAttr = qq.value(5).toString();
+            const qint64 qExpiresAt = qq.value(6).toLongLong();
 
             int totalTasks = 0;
             int completedTasks = 0;
@@ -961,6 +1038,8 @@ void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, con
             arc["xpReward"] = qReward;
             arc["source"] = qSource;
             arc["focusAttribute"] = qAttr;
+            arc["expiresAt"] = qExpiresAt;
+            arc["isExpiring"] = (qExpiresAt > 0);
             arc["totalTasks"] = totalTasks;
             arc["completedTasks"] = completedTasks;
             arc["activeTasks"] = activeTasks;
@@ -1010,7 +1089,7 @@ void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, con
         m_directorOffers.append(offer);
     };
 
-    // 1. Comeback / Tamas activation offer
+    // 1. Comeback / Tamas activation offer or Rajas recovery offer
     if (m_comebackActive || m_gunaState == "Tamas") {
         const QString reason = m_comebackActive ? QStringLiteral("comeback") : QStringLiteral("activation");
         const QString label = m_comebackActive
@@ -1019,6 +1098,17 @@ void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, con
         const QString title = QStringLiteral("Momentum Spark: 15m focused warmup");
         const QString spec = QStringLiteral("Momentum Spark: 15m focused warmup @personal !easy ~15m ^today");
         maybeAddOffer(reason, label, title, spec, QStringLiteral("DISCIPLINE"), QStringLiteral("EASY"), 15);
+    } else if (m_gunaState == "Rajas") {
+        const QString recTitle = QStringLiteral("Mindful decompression & system review");
+        const QString recSpec = QStringLiteral("Mindful decompression & system review @self-growth !easy ~15m ^today");
+        maybeAddOffer(
+            QStringLiteral("recovery"),
+            tr("Rajas overdrive detected — prevent burnout"),
+            recTitle,
+            recSpec,
+            QStringLiteral("WISDOM"),
+            QStringLiteral("EASY"),
+            15);
     }
 
     // 2. Attribute balance nudge (lowest attribute in attrMap)
@@ -1167,7 +1257,7 @@ int Backend::ensureQuestArcByName(const QString &arcName) {
         return -1;
 
     QSqlQuery q(db);
-    q.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' LIMIT 1");
+    q.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' AND (dismissed_at IS NULL OR dismissed_at = 0) LIMIT 1");
     q.addBindValue(clean);
     if (q.exec() && q.next())
         return q.value(0).toInt();
@@ -1180,7 +1270,7 @@ int Backend::ensureQuestArcByName(const QString &arcName) {
     return iq.lastInsertId().toInt();
 }
 
-int Backend::addQuestArc(const QString &title, const QString &questType, int xpReward) {
+int Backend::addQuestArc(const QString &title, const QString &questType, int xpReward, qint64 expiresAt) {
     const QString clean = title.trimmed();
     if (clean.isEmpty())
         return -1;
@@ -1190,7 +1280,7 @@ int Backend::addQuestArc(const QString &title, const QString &questType, int xpR
         return -1;
 
     QSqlQuery existing(db);
-    existing.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' LIMIT 1");
+    existing.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' AND (dismissed_at IS NULL OR dismissed_at = 0) LIMIT 1");
     existing.addBindValue(clean);
     if (existing.exec() && existing.next()) {
         const int id = existing.value(0).toInt();
@@ -1203,11 +1293,19 @@ int Backend::addQuestArc(const QString &title, const QString &questType, int xpR
     if (qType != "main" && qType != "daily" && qType != "side")
         qType = QStringLiteral("main");
 
+    qint64 finalExpiresAt = 0;
+    if (expiresAt > 0) {
+        finalExpiresAt = expiresAt;
+    } else if (qType == "side") {
+        finalExpiresAt = QDateTime::currentSecsSinceEpoch() + 86400;
+    }
+
     QSqlQuery q(db);
-    q.prepare("INSERT INTO quests (title, quest_type, status, xp_reward, source) VALUES (?, ?, 'active', ?, 'user')");
+    q.prepare("INSERT INTO quests (title, quest_type, status, xp_reward, source, expires_at) VALUES (?, ?, 'active', ?, 'user', ?)");
     q.addBindValue(clean);
     q.addBindValue(qType);
     q.addBindValue(std::max(0, xpReward));
+    q.addBindValue(finalExpiresAt > 0 ? QVariant(finalExpiresAt) : QVariant(QMetaType(QMetaType::LongLong)));
     if (!q.exec()) {
         setErrorMessage(tr("Could not create quest arc: %1").arg(q.lastError().text()));
         return -1;

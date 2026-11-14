@@ -1616,6 +1616,65 @@ ApplicationWindow {
                             font.pixelSize: 12
                         }
                     }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("PER-QUEST TIME BREAKDOWN")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.1
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: backend.questTimeBreakdown
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 36
+                                color: "#1c1c22"
+                                radius: Math.min(4, theme.radius)
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 10
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        text: modelData.title + (modelData.status === "completed" ? qsTr("  [Done]") : "")
+                                        color: modelData.status === "completed" ? "#9a9aa6" : "#f4f4f6"
+                                        font.pixelSize: 12
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: qsTr("%1 sess • %2 / ~%3m")
+                                              .arg(win.fmtInt(modelData.sessionCount))
+                                              .arg(modelData.trackedLabel)
+                                              .arg(win.fmtInt(modelData.estimatedMinutes))
+                                        color: theme.accent
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: backend.questTimeBreakdown.length === 0
+                            textFormat: Text.PlainText
+                            text: qsTr("No per-quest time logged yet")
+                            color: "#585864"
+                            font.pixelSize: 12
+                        }
+                    }
                 }
             }
         }
@@ -1827,6 +1886,21 @@ ApplicationWindow {
                                 }
                             }
                         }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            flat: true
+                            text: qsTr("Side (24h)")
+                            enabled: newArcInput.text.trim().length > 0
+                            onClicked: {
+                                const t = newArcInput.text.trim();
+                                if (t.length > 0) {
+                                    backend.addQuestArc(t, "side", 50);
+                                    newArcInput.text = "";
+                                    newArcInput.focus = false;
+                                }
+                            }
+                        }
                     }
 
                     ColumnLayout {
@@ -1854,7 +1928,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
-                                            text: "&" + modelData.title
+                                            text: "&" + modelData.title + (modelData.questType === "SIDE" ? qsTr("  [SIDE · 24h]") : qsTr("  [MAIN]"))
                                             color: "#f4f4f6"
                                             font.pixelSize: 13
                                             font.bold: true

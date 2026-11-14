@@ -211,9 +211,60 @@ int runCli(const QStringList &args) {
     }
 
     if (cmd == "quests") {
+        QString sub = "list";
+        QStringList rest;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            const QString tok = args.at(i).trimmed();
+            if (rest.isEmpty() && (tok.toLower() == "list" || tok.toLower() == "add" || tok.toLower() == "delete")) {
+                sub = tok.toLower();
+            } else {
+                rest.append(tok);
+            }
+        }
+        if (sub == "add") {
+            const QString title = rest.value(0);
+            const QString qType = rest.value(1, QStringLiteral("main")).toLower();
+            const int reward = (qType == "side") ? 50 : 100;
+            const int arcId = backend.addQuestArc(title, qType, reward);
+            if (arcId <= 0) {
+                err << "Could not create quest arc\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["id"] = arcId;
+                obj["message"] = backend.statusMessage();
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
+        if (sub == "delete") {
+            bool okId = false;
+            const int arcId = rest.value(0).toInt(&okId);
+            if (!okId || !backend.deleteQuestArc(arcId)) {
+                err << "Could not delete quest arc #" << arcId << "\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["message"] = backend.statusMessage();
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
         const QVariantList arcs = backend.questArcs();
         if (jsonMode) {
-            out << QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(arcs)).toJson(QJsonDocument::Compact)) << "\n";
+            QJsonObject obj;
+            obj["quest_arcs"] = QJsonArray::fromVariantList(arcs);
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
         } else if (arcs.isEmpty()) {
             out << "No active Main Quest arcs (tag quests with &arc)\n";
         } else {

@@ -61,6 +61,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool dhyanaOvertime READ dhyanaOvertime NOTIFY dhyanaChanged)
     Q_PROPERTY(QString dhyanaFormattedTime READ dhyanaFormattedTime NOTIFY dhyanaChanged)
     Q_PROPERTY(QVariantList recentSessions READ recentSessions NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList questTimeBreakdown READ questTimeBreakdown NOTIFY stateChanged)
 
     // Phase 2: Quests, System Director, and Gunas
     Q_PROPERTY(QVariantList questArcs READ questArcs NOTIFY stateChanged)
@@ -103,6 +104,7 @@ public:
     bool dhyanaOvertime() const { return m_dhyanaMode == "timed" && m_dhyanaTargetSecs > 0 && m_dhyanaElapsedSecs > m_dhyanaTargetSecs; }
     QString dhyanaFormattedTime() const;
     QVariantList recentSessions() const { return m_recentSessions; }
+    QVariantList questTimeBreakdown() const { return m_questTimeBreakdown; }
 
     // Phase 2 getters
     QVariantList questArcs() const { return m_questArcs; }
@@ -138,7 +140,7 @@ public:
     Q_INVOKABLE bool trimSession(int sessionId, int newMinutes);
 
     // Phase 2: Quest Arc & Director actions
-    Q_INVOKABLE int addQuestArc(const QString &title, const QString &questType = "main", int xpReward = 100);
+    Q_INVOKABLE int addQuestArc(const QString &title, const QString &questType = "main", int xpReward = 100, qint64 expiresAt = 0);
     Q_INVOKABLE bool assignTaskToQuestArc(int taskId, int questId);
     Q_INVOKABLE bool deleteQuestArc(int questId);
     Q_INVOKABLE bool acceptDirectorOffer(int index = 0);
@@ -195,6 +197,7 @@ private:
     QVariantList m_tasks;
     QVariantList m_skills;
     QVariantList m_recentSessions;
+    QVariantList m_questTimeBreakdown;
     QVariantList m_questArcs;
     QVariantList m_directorOffers;
     QString m_gunaState = "Sattva";

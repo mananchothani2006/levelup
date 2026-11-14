@@ -566,17 +566,18 @@ ApplicationWindow {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 16
+            anchors.margins: win.width < 980 ? 14 : 20
+            spacing: win.width < 980 ? 12 : 16
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 18
+                spacing: win.width < 980 ? 14 : 18
 
                 // Left Sidebar: Player Status, Attributes, and Skills
                 Rectangle {
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: win.width < 980 ? 250 : 300
+                    Layout.minimumWidth: 230
                     Layout.fillHeight: true
                     color: "#16161a"
                     radius: theme.radius
@@ -585,7 +586,7 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 18
+                        anchors.margins: win.width < 980 ? 14 : 18
                         spacing: 12
 
                         RowLayout {
@@ -806,26 +807,31 @@ ApplicationWindow {
 
                 // Right Main Panel: Active Quests & Quick Add
                 ColumnLayout {
+                    objectName: "rightMainPanel"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.fillHeight: true
-                    spacing: 14
+                    spacing: win.width < 980 ? 10 : 14
 
                     // Header Row
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        Layout.minimumWidth: 0
+                        spacing: win.width < 980 ? 6 : 10
 
                         Text {
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: qsTr("Active Quests")
                             color: "#f4f4f6"
-                            font.pixelSize: 22
+                            font.pixelSize: win.width < 980 ? 18 : 22
                             font.bold: true
                         }
 
                         Rectangle {
                             Layout.preferredHeight: 26
-                            Layout.preferredWidth: countLabel.implicitWidth + 16
+                            Layout.preferredWidth: countLabel.implicitWidth + 14
                             color: "#1e1e26"
                             radius: Math.min(4, theme.radius)
                             border.color: "#2c2c38"
@@ -842,16 +848,22 @@ ApplicationWindow {
                             }
                         }
 
-                        Item { Layout.fillWidth: true }
+                        Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            leftPadding: win.width < 980 ? 10 : 14
+                            rightPadding: win.width < 980 ? 10 : 14
+                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Arcs / Director")
                             onClicked: win.questsVisible = !win.questsVisible
                         }
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            leftPadding: win.width < 980 ? 10 : 14
+                            rightPadding: win.width < 980 ? 10 : 14
+                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: backend.dhyanaActive
                                   ? (backend.dhyanaPaused
                                      ? ("⏸ " + backend.dhyanaFormattedTime)
@@ -862,6 +874,9 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            leftPadding: win.width < 980 ? 10 : 14
+                            rightPadding: win.width < 980 ? 10 : 14
+                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Complete")
                             enabled: backend.selectedIndex >= 0
                             onClicked: win.requestCompleteSelected()
@@ -869,12 +884,18 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            leftPadding: win.width < 980 ? 10 : 14
+                            rightPadding: win.width < 980 ? 10 : 14
+                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Undo")
                             onClicked: backend.undoLastEvent()
                         }
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            leftPadding: 10
+                            rightPadding: 10
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: "?"
                             onClicked: win.helpVisible = !win.helpVisible
                         }
@@ -883,6 +904,7 @@ ApplicationWindow {
                     // Quick-Add Bar with Inline Ghost Autocomplete
                     Rectangle {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: 62
                         color: "#16161a"
                         radius: theme.radius
@@ -898,6 +920,7 @@ ApplicationWindow {
                             Item {
                                 id: inputContainer
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 Layout.fillHeight: true
                                 clip: true
 
@@ -947,6 +970,9 @@ ApplicationWindow {
 
                             Button {
                                 focusPolicy: Qt.NoFocus
+                                leftPadding: 14
+                                rightPadding: 14
+                                implicitWidth: Math.max(48, contentItem.implicitWidth + leftPadding + rightPadding)
                                 text: qsTr("Add Quest")
                                 highlighted: true
                                 enabled: taskInput.text.trim().length > 0
@@ -958,12 +984,14 @@ ApplicationWindow {
                     // Syntax Quick Hint Bar (or Historical Suggested Time Hint)
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 8
 
                         readonly property string historyHint: backend.suggestionHintForInput(taskInput.text)
 
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: parent.historyHint.length > 0
@@ -977,7 +1005,9 @@ ApplicationWindow {
 
                     // Phase 2: Single-Row Main Quest & System Director Strip
                     Rectangle {
+                        objectName: "directorStrip"
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: 36
                         color: "#16161a"
                         radius: Math.min(4, theme.radius)
@@ -992,6 +1022,7 @@ ApplicationWindow {
 
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 Layout.alignment: Qt.AlignVCenter
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
@@ -1070,6 +1101,7 @@ ApplicationWindow {
                     // Active Quests List
                     Rectangle {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.fillHeight: true
                         color: "#16161a"
                         radius: theme.radius
@@ -1141,10 +1173,12 @@ ApplicationWindow {
                                         // Title and Metadata
                                         ColumnLayout {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             spacing: 4
 
                                             Text {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: modelData.title
@@ -1270,6 +1304,7 @@ ApplicationWindow {
 
                                                 Text {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
                                                     visible: modelData.skills.length > 0
                                                     elide: Text.ElideRight
                                                     textFormat: Text.PlainText
@@ -1280,6 +1315,7 @@ ApplicationWindow {
 
                                                 Item {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
                                                     visible: modelData.skills.length === 0
                                                 }
                                             }
@@ -1359,6 +1395,7 @@ ApplicationWindow {
             // Footer Bar
             Rectangle {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.preferredHeight: 36
                 color: "#16161a"
                 radius: Math.min(4, theme.radius)
@@ -1430,6 +1467,7 @@ ApplicationWindow {
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: backend.errorMessage.length > 0
@@ -1440,7 +1478,8 @@ ApplicationWindow {
                     }
 
                     Text {
-                        Layout.maximumWidth: parent.width * 0.54
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: parent.width * 0.56
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  B Bank XP  •  M Arcs/Director  •  F Dhyana  •  Shift+R Rest  •  ? Help")

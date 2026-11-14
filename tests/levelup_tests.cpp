@@ -1769,6 +1769,21 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(win, "applyTabCompletion"));
         QCOMPARE(taskInput->property("text").toString(),
                  QString("Implement Paxos @academics !hard ~45m ^today #dist &System-Design"));
+
+        // 3. Verify half-screen Hyprland tiling resize (width = 840 and width = 760) never overflows horizontally
+        QQuickItem *rightPanel = win->findChild<QQuickItem *>("rightMainPanel");
+        QQuickItem *directorStrip = win->findChild<QQuickItem *>("directorStrip");
+        QVERIFY(rightPanel != nullptr && directorStrip != nullptr);
+
+        win->setProperty("width", 840);
+        QTest::qWait(20);
+        QVERIFY(rightPanel->x() + rightPanel->width() <= 840.0);
+        QCOMPARE(directorStrip->width(), rightPanel->width());
+
+        win->setProperty("width", 760);
+        QTest::qWait(20);
+        QVERIFY(rightPanel->x() + rightPanel->width() <= 760.0);
+        QCOMPARE(directorStrip->width(), rightPanel->width());
     }
 
     void deleteQuestAndSelectionNavigation()

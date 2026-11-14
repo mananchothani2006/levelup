@@ -71,6 +71,15 @@ class Backend : public QObject {
     Q_PROPERTY(int dailyDoneCount READ dailyDoneCount NOTIFY stateChanged)
     Q_PROPERTY(QString questStripSummary READ questStripSummary NOTIFY stateChanged)
 
+    // Phase 3: Calibration, Rank-Up Trials, Skill Perks, Weekly Review, Capacity Hint
+    Q_PROPERTY(int calibrationAccuracyPct READ calibrationAccuracyPct NOTIFY stateChanged)
+    Q_PROPERTY(int calibrationSampleCount READ calibrationSampleCount NOTIFY stateChanged)
+    Q_PROPERTY(QString calibrationSummary READ calibrationSummary NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList rankTrials READ rankTrials NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList skillPerks READ skillPerks NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap weeklyReview READ weeklyReview NOTIFY stateChanged)
+    Q_PROPERTY(QString capacityHint READ capacityHint NOTIFY stateChanged)
+
 public:
     explicit Backend(const QString &dbPath = {}, QObject *parent = nullptr);
     ~Backend() override;
@@ -114,6 +123,15 @@ public:
     int dailyDoneCount() const { return m_dailyDoneCount; }
     QString questStripSummary() const { return m_questStripSummary; }
 
+    // Phase 3 getters
+    int calibrationAccuracyPct() const { return m_calibrationAccuracyPct; }
+    int calibrationSampleCount() const { return m_calibrationSampleCount; }
+    QString calibrationSummary() const { return m_calibrationSummary; }
+    QVariantList rankTrials() const { return m_rankTrials; }
+    QVariantList skillPerks() const { return m_skillPerks; }
+    QVariantMap weeklyReview() const { return m_weeklyReview; }
+    QString capacityHint() const { return m_capacityHint; }
+
     Q_INVOKABLE bool addTask(const QString &rawSpec);
     Q_INVOKABLE bool logCompletedTask(const QString &rawSpec);
     Q_INVOKABLE bool needsFocusPrompt(int taskId) const;
@@ -145,6 +163,12 @@ public:
     Q_INVOKABLE bool deleteQuestArc(int questId);
     Q_INVOKABLE bool acceptDirectorOffer(int index = 0);
     Q_INVOKABLE bool dismissDirectorOffer(int index = 0);
+
+    // Phase 3: Calibration, Rank-Up Trials, Skill Perks, Weekly Review, Markdown Export
+    Q_INVOKABLE bool startRankTrial(int trialId = -1);
+    Q_INVOKABLE bool setSkillPerk(const QString &skillName, int atLevel, const QString &reward);
+    Q_INVOKABLE bool submitWeeklyReflection(const QString &reflection);
+    Q_INVOKABLE QString exportMarkdownJournal(const QString &targetPath = QString());
 
     // Suggested time queries
     Q_INVOKABLE int suggestedMinutesFor(int categoryId, const QString &difficulty) const;
@@ -180,7 +204,9 @@ private:
     bool initDatabase();
     bool runMigrations();
     void refreshDhyanaState();
+    void refreshPhase3State(const QMap<QString, int> &attrMap, const Modifiers &mods);
     void refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods);
+    QString effectiveRankForLevel(int level) const;
     int ensureQuestArcByName(const QString &arcName);
     int computeSessionElapsedSecs(int sessionId, qint64 startedAt, qint64 endedAtOrNow) const;
     void setStatusMessage(const QString &msg);
@@ -205,6 +231,14 @@ private:
     int m_dailyDoneCount = 0;
     bool m_sattvaBonusActive = false;
     QString m_questStripSummary;
+    int m_calibrationAccuracyPct = 0;
+    int m_calibrationSampleCount = 0;
+    int m_avgFocusedMins = 30;
+    QString m_calibrationSummary;
+    QVariantList m_rankTrials;
+    QVariantList m_skillPerks;
+    QVariantMap m_weeklyReview;
+    QString m_capacityHint;
     int m_rhythmDays = 0;
     bool m_todayIsRest = false;
     bool m_comebackActive = false;

@@ -1786,6 +1786,346 @@ private slots:
         QCOMPARE(directorStrip->width(), rightPanel->width());
     }
 
+    void phase3CalibrationAccuracyBonusAndAdaptiveDirector()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Before 3 timed samples, calibration is still in learning mode (< 3 timed quests)
+        QCOMPARE(backend.calibrationSampleCount(), 0);
+        QVERIFY(backend.calibrationSummary().contains("Calibrating (0/3"));
+
+        // Complete 3 timed quests with exact 40m estimates and 40m effective time (100% accuracy, avg 40m)
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(backend.addTask(QString("Calibrated Deep Block %1 @academics !med ~40m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.completeTaskWithFocus(tid, "manual", 40));
+        }
+
+        QCOMPARE(backend.calibrationSampleCount(), 3);
+        QCOMPARE(backend.calibrationAccuracyPct(), 100);
+        QVERIFY(backend.calibrationSummary().contains("100% estimate accuracy"));
+
+        // 2. With 100% accuracy (>= 80%) and 40m avg session (>= 35m), System Director scales attr_gap offer to !hard ~35m
+        bool foundHardAttrOffer = false;
+        for (const QVariant &ov : backend.directorOffers()) {
+            const QVariantMap om = ov.toMap();
+            if (om.value("reason").toString() == "attr_gap") {
+                foundHardAttrOffer = true;
+                QCOMPARE(om.value("difficulty").toString(), QString("HARD"));
+                QCOMPARE(om.value("estimatedMinutes").toInt(), 35);
+            }
+        }
+        QVERIFY(foundHardAttrOffer);
+
+        // 3. 4th timed quest within ±20% of estimate (30m est, 30m tracked) earns +5% Calibration Accuracy bonus!
+        // Note: Completing the 3 quests above gave +3 FOCUS (from @academics), so 4th quest has no fatigue.
+        // Base 30m med = 35 XP; with +5% calibration bonus -> round(35 * 1.05) = 37 XP!
+        QVERIFY(backend.addTask("Spot-On Estimate Quest @personal !med ~30m"));
+        const int spotOnId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(spotOnId));
+        QVERIFY(backend.stopSession(spotOnId, 1800)); // 30m tracked -> within ±20% of 30m
+        QCOMPARE(backend.tasks().first().toMap().value("xpReward").toInt(), 37);
+
+        const int lvlBefore = backend.level();
+        const int xpBefore = backend.totalXp();
+        QVERIFY(backend.completeTask(spotOnId));
+        const int gainedSpotOn = (backend.level() == lvlBefore)
+            ? (backend.totalXp() - xpBefore)
+            : (backend.totalXp() + Backend::calculateXpRequired(lvlBefore) - xpBefore);
+        QCOMPARE(gainedSpotOn, 37);
+
+        // 4. Timed quest outside ±20% (30m est, 60m manual -> 100% error) does NOT get the +5% calibration bonus
+        QVERIFY(backend.addTask("Wildly Off Estimate @personal !med ~30m"));
+        const int offId = backend.tasks().first().toMap().value("id").toInt();
+        const int lvlBefore2 = backend.level();
+        const int xpBefore2 = backend.totalXp();
+        QVERIFY(backend.completeTaskWithFocus(offId, "manual", 60));
+        // 60m on med = 49 XP (no +5% calibration bonus)
+        const int gainedOff = (backend.level() == lvlBefore2)
+            ? (backend.totalXp() - xpBefore2)
+            : (backend.totalXp() + Backend::calculateXpRequired(lvlBefore2) - xpBefore2);
+        QCOMPARE(gainedOff, 49);
+
+        // 5. When average focused duration is short (<= 18m) or accuracy < 60%, Director adapts down to !easy ~15m
+        for (int i = 0; i < 6; ++i) {
+            QVERIFY(backend.addTask(QString("Short Misjudged Block %1 @work !med ~60m").arg(i + 1)));
+            const int tid = backend.tasks().first().toMap().value("id").toInt();
+            QVERIFY(backend.completeTaskWithFocus(tid, "manual", 10));
+        }
+        QVERIFY(backend.calibrationAccuracyPct() < 60);
+        bool foundEasyAttrOffer = false;
+        for (const QVariant &ov : backend.directorOffers()) {
+            const QVariantMap om = ov.toMap();
+            if (om.value("reason").toString() == "attr_gap") {
+                foundEasyAttrOffer = true;
+                QCOMPARE(om.value("difficulty").toString(), QString("EASY"));
+                QCOMPARE(om.value("estimatedMinutes").toInt(), 15);
+            }
+        }
+        QVERIFY(foundEasyAttrOffer);
+    }
+
+    void phase3RankUpGateTrialsEligibilityLifecycleAndUndo()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Verify all 5 Rank-Up Gate Trials (E->D, D->C, C->B, B->A, A->S) are seeded
+        QCOMPARE(backend.rankTrials().size(), 5);
+        QVERIFY(!backend.startRankTrial()); // Not eligible at Lv.1
+
+        // 2. White-box: advance player to Level 12, but keep DISCIPLINE at 2 (< required 5 for Rank D)
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "trial_gate_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("UPDATE player SET level = 12, total_xp = 50 WHERE id = 1"));
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 2 WHERE attribute_name = 'DISCIPLINE'"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("trial_gate_seed");
+        backend.refresh();
+
+        // Even at Level 12, Rank is gated at "E" because the E->D Trial is not passed yet, and locked because DISCIPLINE < 5!
+        QCOMPARE(backend.level(), 12);
+        QCOMPARE(backend.rank(), QString("E"));
+        QCOMPARE(backend.rankTrials().first().toMap().value("status").toString(), QString("locked"));
+        QVERIFY(!backend.startRankTrial());
+
+        // 3. Raise DISCIPLINE to 5 -> E->D Trial becomes "ready" (eligible == true) and appears in questStripSummary
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "trial_gate_ready");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("UPDATE player_attributes SET value = 5 WHERE attribute_name = 'DISCIPLINE'"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("trial_gate_ready");
+        backend.refresh();
+
+        const QVariantMap trialD = backend.rankTrials().first().toMap();
+        QCOMPARE(trialD.value("toRank").toString(), QString("D"));
+        QCOMPARE(trialD.value("status").toString(), QString("ready"));
+        QVERIFY(trialD.value("eligible").toBool());
+        QVERIFY(backend.questStripSummary().contains("Trial Ready: Rank D"));
+
+        // 4. Start Rank D Trial -> creates Main Quest arc with 2 trial tasks and sets status to "active"
+        QVERIFY(backend.startRankTrial(trialD.value("id").toInt()));
+        QCOMPARE(backend.rankTrials().first().toMap().value("status").toString(), QString("active"));
+        QVERIFY(!backend.startRankTrial(trialD.value("id").toInt())); // Cannot start twice while active
+        QCOMPARE(backend.taskCount(), 2);
+
+        // Complete both trial tasks -> arc auto-completes, Trial status becomes "passed", and Rank advances to "D"!
+        const int t1 = backend.tasks().at(0).toMap().value("id").toInt();
+        const int t2 = backend.tasks().at(1).toMap().value("id").toInt();
+        QVERIFY(backend.completeTask(t1));
+        QCOMPARE(backend.rank(), QString("E")); // Still 1 task left in trial
+        QVERIFY(backend.completeTask(t2));
+        QCOMPARE(backend.rankTrials().first().toMap().value("status").toString(), QString("passed"));
+        QCOMPARE(backend.rank(), QString("D"));
+
+        // 5. Undo the trial arc completion event -> Trial reverts to "active" and Rank reverts to "E"!
+        QVERIFY(backend.undoLastEvent());
+        QCOMPARE(backend.rankTrials().first().toMap().value("status").toString(), QString("active"));
+        QCOMPARE(backend.rank(), QString("E"));
+    }
+
+    void phase3SkillMasteryPerksAndRustySkillRefreshBonus()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Black-box input validation on setSkillPerk (only levels 10, 25, 50 allowed; non-empty skill and reward)
+        QVERIFY(!backend.setSkillPerk("", 10, "Mechanical keycaps"));
+        QVERIFY(!backend.setSkillPerk("#cpp", 10, "   "));
+        QVERIFY(!backend.setSkillPerk("#cpp", 15, "Invalid milestone level"));
+        QVERIFY(backend.setSkillPerk("#cpp", 10, "Buy custom keycaps"));
+
+        QCOMPARE(backend.skillPerks().size(), 1);
+        QCOMPARE(backend.skillPerks().first().toMap().value("skill").toString(), QString("cpp"));
+        QCOMPARE(backend.skillPerks().first().toMap().value("atLevel").toInt(), 10);
+        QCOMPARE(backend.skillPerks().first().toMap().value("unlocked").toBool(), false);
+        QVERIFY(backend.skills().first().toMap().value("perkSummary").toString().contains("Lv.10: Buy custom keycaps"));
+
+        // 2. White-box: set #cpp XP to 880 (Lv.9) and last_activity to 35 days ago (Rusty!)
+        const qint64 thirtyFiveDaysAgo = QDateTime::currentSecsSinceEpoch() - (35LL * 86400LL);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "rusty_perk_seed");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE skills SET xp = 880, level = 9, last_activity = ? WHERE name = 'cpp'");
+            q.addBindValue(thirtyFiveDaysAgo);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("rusty_perk_seed");
+        backend.refresh();
+
+        QCOMPARE(backend.skills().first().toMap().value("isRusty").toBool(), true);
+
+        // 3. Add a 30m med quest tagged #cpp -> gets +10% Rusty Refresh bonus (round(35 * 1.10) = 39 XP)
+        QVERIFY(backend.addTask("Refactor template engine @work !med ~30m #cpp"));
+        const QVariantMap rustyQuest = backend.tasks().first().toMap();
+        QCOMPARE(rustyQuest.value("xpReward").toInt(), 39);
+
+        // Completing the quest awards 39 XP, pushes #cpp from 880 -> 919 XP (Lv.10!), unlocks the Lv.10 perk, and clears isRusty!
+        QVERIFY(backend.completeTask(rustyQuest.value("id").toInt()));
+        QCOMPARE(backend.totalXp(), 39);
+        QCOMPARE(backend.skills().first().toMap().value("level").toInt(), 10);
+        QCOMPARE(backend.skills().first().toMap().value("isRusty").toBool(), false);
+        QCOMPARE(backend.skillPerks().first().toMap().value("unlocked").toBool(), true);
+        QVERIFY(backend.statusMessage().contains("Perk Unlocked"));
+
+        // 4. Undo the quest completion -> #cpp reverts to Lv.9 (880 XP), perk re-locks, and isRusty is restored to true!
+        QVERIFY(backend.undoLastEvent());
+        QCOMPARE(backend.skills().first().toMap().value("level").toInt(), 9);
+        QCOMPARE(backend.skills().first().toMap().value("isRusty").toBool(), true);
+        QCOMPARE(backend.skillPerks().first().toMap().value("unlocked").toBool(), false);
+    }
+
+    void phase3WeeklyReviewReflectionWisdomAndCapacityHint()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Daily Capacity Hint triggers when planned active quests exceed typical daily focus (default 240m = 4.0h)
+        QVERIFY(backend.capacityHint().isEmpty());
+        QVERIFY(backend.addTask("Deep Sprint 1 @work !hard ~120m ^today"));
+        QVERIFY(backend.addTask("Deep Sprint 2 @academics !hard ~120m ^today"));
+        QVERIFY(backend.addTask("Deep Sprint 3 @personal !med ~60m ^today"));
+        QVERIFY(!backend.capacityHint().isEmpty());
+        QVERIFY(backend.capacityHint().contains("300m"));
+
+        // 2. Complete one quest and verify Weekly Review stats and 8 attribute distribution bars
+        const int firstId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.completeTask(firstId));
+
+        QVariantMap rev = backend.weeklyReview();
+        QCOMPARE(rev.value("completedQuests").toInt(), 1);
+        QCOMPARE(rev.value("attrBars").toList().size(), 8);
+        QCOMPARE(rev.value("reflectionSubmitted").toBool(), false);
+
+        // 3. Submit Weekly Reflection -> rejects empty string, awards +25 XP and +1 WISDOM on first submission
+        QVERIFY(!backend.submitWeeklyReflection("   "));
+        const int xpBefore = backend.totalXp();
+        int wisBefore = 0;
+        for (const QVariant &av : backend.attributes()) {
+            if (av.toMap().value("name").toString() == "WISDOM")
+                wisBefore = av.toMap().value("value").toInt();
+        }
+
+        QVERIFY(backend.submitWeeklyReflection("Stayed consistent with Dhyana blocks and avoided afternoon drift."));
+        QCOMPARE(backend.totalXp(), xpBefore + 25);
+        int wisAfter = 0;
+        for (const QVariant &av : backend.attributes()) {
+            if (av.toMap().value("name").toString() == "WISDOM")
+                wisAfter = av.toMap().value("value").toInt();
+        }
+        QCOMPARE(wisAfter, wisBefore + 1);
+        QCOMPARE(backend.weeklyReview().value("reflectionSubmitted").toBool(), true);
+
+        // Updating reflection in the same ISO week updates text without double-awarding XP or WISDOM
+        QVERIFY(backend.submitWeeklyReflection("Updated note: keep morning sessions at 45m."));
+        QCOMPARE(backend.totalXp(), xpBefore + 25);
+        QCOMPARE(backend.weeklyReview().value("reflectionText").toString(),
+                 QString("Updated note: keep morning sessions at 45m."));
+
+        // 4. Undoing the weekly review event removes the review row and reverts +25 XP and +1 WISDOM
+        QVERIFY(backend.undoLastEvent());
+        QCOMPARE(backend.totalXp(), xpBefore);
+        QCOMPARE(backend.weeklyReview().value("reflectionSubmitted").toBool(), false);
+    }
+
+    void phase3MarkdownExportCliAndQmlReviewOverlay()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("phase3_cli.db");
+        const QString exportFile = dir.filePath("journal.md");
+        const QString binPath = QCoreApplication::applicationDirPath() + "/../levelup";
+        QVERIFY2(QFile::exists(binPath), qPrintable("Missing binary at " + binPath));
+
+        auto runCliCmd = [&](const QStringList &args, int *exitCodeOut = nullptr) -> QByteArray {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("LEVELUP_DB_PATH", dbFile);
+            proc.setProcessEnvironment(env);
+            proc.start(binPath, args);
+            proc.waitForFinished(5000);
+            if (exitCodeOut)
+                *exitCodeOut = proc.exitCode();
+            return proc.readAllStandardOutput().trimmed();
+        };
+
+        int code = -1;
+        // 1. Set a skill perk via CLI (`levelup perk rust 10 "New mechanical keyboard" --json`)
+        const QJsonObject perkObj = QJsonDocument::fromJson(
+            runCliCmd({"perk", "rust", "10", "New mechanical keyboard", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(perkObj.value("ok").toBool());
+        QCOMPARE(perkObj.value("perks").toArray().size(), 1);
+
+        // 2. Submit a weekly reflection via CLI (`levelup review "Great week of deep work" --json`)
+        const QJsonObject revObj = QJsonDocument::fromJson(
+            runCliCmd({"review", "Great week of deep work", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(revObj.value("ok").toBool());
+        QVERIFY(revObj.value("reflectionSubmitted").toBool());
+
+        // 3. List Rank-Up Gate Trials via CLI (`levelup trial list --json`)
+        const QJsonObject trialObj = QJsonDocument::fromJson(
+            runCliCmd({"trial", "list", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QCOMPARE(trialObj.value("trials").toArray().size(), 5);
+
+        // 4. Export Markdown journal via CLI (`levelup export <path> --json`) and verify Markdown contents
+        const QJsonObject expObj = QJsonDocument::fromJson(
+            runCliCmd({"export", exportFile, "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(expObj.value("ok").toBool());
+        QVERIFY(QFile::exists(exportFile));
+
+        QFile md(exportFile);
+        QVERIFY(md.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString mdText = QString::fromUtf8(md.readAll());
+        md.close();
+        QVERIFY(mdText.contains("# LevelUp Hunter Journal"));
+        QVERIFY(mdText.contains("## Attributes"));
+        QVERIFY(mdText.contains("## Skills & Mastery Perks"));
+        QVERIFY(mdText.contains("New mechanical keyboard"));
+        QVERIFY(mdText.contains("## Rank-Up Gate Trials"));
+        QVERIFY(mdText.contains("Great week of deep work"));
+
+        // 5. Load Main.qml and verify the Phase 3 `reviewVisible` overlay and `reviewOverlay` object
+        Backend backend(dbFile);
+        Theme theme(dir.path());
+        Translator translator(dir.path() + "/language", dir.path());
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        QObject *win = engine.rootObjects().first();
+        QQuickItem *reviewOverlay = win->findChild<QQuickItem *>("reviewOverlay");
+        QVERIFY(reviewOverlay != nullptr);
+        QCOMPARE(win->property("reviewVisible").toBool(), false);
+        win->setProperty("reviewVisible", true);
+        QCOMPARE(win->property("reviewVisible").toBool(), true);
+        QCOMPARE(reviewOverlay->isVisible(), true);
+        win->setProperty("reviewVisible", false);
+        QCOMPARE(reviewOverlay->isVisible(), false);
+    }
+
     void deleteQuestAndSelectionNavigation()
     {
         QTemporaryDir dir;

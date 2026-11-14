@@ -20,8 +20,9 @@ ApplicationWindow {
     property bool helpVisible: false
     property bool dhyanaVisible: false
     property bool questsVisible: false
+    property bool reviewVisible: false
     property int focusPromptTaskId: -1
-    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus
+    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus || reflectionInput.activeFocus || perkSkillInput.activeFocus || perkRewardInput.activeFocus
 
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
@@ -384,6 +385,8 @@ ApplicationWindow {
         onActivated: {
             if (win.focusPromptTaskId > 0) {
                 win.focusPromptTaskId = -1;
+            } else if (win.reviewVisible) {
+                win.reviewVisible = false;
             } else if (win.questsVisible) {
                 win.questsVisible = false;
             } else if (win.dhyanaVisible) {
@@ -394,8 +397,17 @@ ApplicationWindow {
                 taskInput.focus = false;
                 customMinutesInput.focus = false;
                 newArcInput.focus = false;
+                reflectionInput.focus = false;
+                perkSkillInput.focus = false;
+                perkRewardInput.focus = false;
             }
         }
+    }
+    Shortcut {
+        sequence: "W"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0
+        onActivated: win.reviewVisible = !win.reviewVisible
     }
     Shortcut {
         sequence: "1"
@@ -758,33 +770,51 @@ ApplicationWindow {
 
                             delegate: Item {
                                 width: ListView.view.width
-                                height: 28
+                                height: (modelData.perkSummary && modelData.perkSummary.length > 0) ? 44 : 28
 
                                 Rectangle {
                                     anchors.fill: parent
                                     color: "#1c1c22"
                                     radius: Math.min(4, theme.radius)
 
-                                    RowLayout {
+                                    ColumnLayout {
                                         anchors.fill: parent
                                         anchors.leftMargin: 10
                                         anchors.rightMargin: 10
-                                        spacing: 6
+                                        anchors.topMargin: 4
+                                        anchors.bottomMargin: 4
+                                        spacing: 2
 
-                                        Text {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            textFormat: Text.PlainText
-                                            text: "#" + modelData.name
-                                            color: "#d4d4dc"
-                                            font.pixelSize: 12
+                                            spacing: 6
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: "#" + modelData.name + (modelData.isRusty ? " [RUSTY +10%]" : "")
+                                                color: modelData.isRusty ? "#ffaa5c" : "#d4d4dc"
+                                                font.pixelSize: 12
+                                                font.bold: modelData.isRusty === true
+                                            }
+
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Lv.%1 (%2 XP)").arg(win.fmtInt(modelData.level)).arg(win.fmtInt(modelData.xp))
+                                                color: "#8e8e98"
+                                                font.pixelSize: 11
+                                            }
                                         }
 
                                         Text {
+                                            visible: modelData.perkSummary !== undefined && modelData.perkSummary.length > 0
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
                                             textFormat: Text.PlainText
-                                            text: qsTr("Lv.%1 (%2 XP)").arg(win.fmtInt(modelData.level)).arg(win.fmtInt(modelData.xp))
-                                            color: "#8e8e98"
-                                            font.pixelSize: 11
+                                            text: modelData.perkSummary || ""
+                                            color: theme.accent
+                                            font.pixelSize: 10
                                         }
                                     }
                                 }
@@ -852,18 +882,18 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            leftPadding: win.width < 980 ? 10 : 14
-                            rightPadding: win.width < 980 ? 10 : 14
-                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+                            leftPadding: win.width < 980 ? 8 : 12
+                            rightPadding: win.width < 980 ? 8 : 12
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Arcs / Director")
                             onClicked: win.questsVisible = !win.questsVisible
                         }
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            leftPadding: win.width < 980 ? 10 : 14
-                            rightPadding: win.width < 980 ? 10 : 14
-                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+                            leftPadding: win.width < 980 ? 8 : 12
+                            rightPadding: win.width < 980 ? 8 : 12
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: backend.dhyanaActive
                                   ? (backend.dhyanaPaused
                                      ? ("⏸ " + backend.dhyanaFormattedTime)
@@ -874,9 +904,18 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            leftPadding: win.width < 980 ? 10 : 14
-                            rightPadding: win.width < 980 ? 10 : 14
-                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+                            leftPadding: win.width < 980 ? 8 : 12
+                            rightPadding: win.width < 980 ? 8 : 12
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
+                            text: qsTr("Review")
+                            onClicked: win.reviewVisible = !win.reviewVisible
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            leftPadding: win.width < 980 ? 8 : 12
+                            rightPadding: win.width < 980 ? 8 : 12
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Complete")
                             enabled: backend.selectedIndex >= 0
                             onClicked: win.requestCompleteSelected()
@@ -884,18 +923,18 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            leftPadding: win.width < 980 ? 10 : 14
-                            rightPadding: win.width < 980 ? 10 : 14
-                            implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+                            leftPadding: win.width < 980 ? 8 : 12
+                            rightPadding: win.width < 980 ? 8 : 12
+                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: qsTr("Undo")
                             onClicked: backend.undoLastEvent()
                         }
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            leftPadding: 10
-                            rightPadding: 10
-                            implicitWidth: Math.max(32, contentItem.implicitWidth + leftPadding + rightPadding)
+                            leftPadding: 8
+                            rightPadding: 8
+                            implicitWidth: Math.max(30, contentItem.implicitWidth + leftPadding + rightPadding)
                             text: "?"
                             onClicked: win.helpVisible = !win.helpVisible
                         }
@@ -981,7 +1020,7 @@ ApplicationWindow {
                         }
                     }
 
-                    // Syntax Quick Hint Bar (or Historical Suggested Time Hint)
+                    // Syntax Quick Hint Bar (or Historical Suggested Time Hint / Daily Capacity Hint)
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -996,10 +1035,14 @@ ApplicationWindow {
                             textFormat: Text.PlainText
                             text: parent.historyHint.length > 0
                                   ? ("⏱ " + parent.historyHint + "  •  " + qsTr("Press Tab to use suggested time"))
-                                  : qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^fri  •  #skill  •  &arc")
-                            color: parent.historyHint.length > 0 ? theme.accent : "#767682"
+                                  : (backend.capacityHint.length > 0
+                                     ? ("⚡ " + backend.capacityHint)
+                                     : qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^fri  •  #skill  •  &arc"))
+                            color: parent.historyHint.length > 0
+                                   ? theme.accent
+                                   : (backend.capacityHint.length > 0 ? "#ffaa5c" : "#767682")
                             font.pixelSize: 11
-                            font.bold: parent.historyHint.length > 0
+                            font.bold: parent.historyHint.length > 0 || backend.capacityHint.length > 0
                         }
                     }
 
@@ -1482,7 +1525,7 @@ ApplicationWindow {
                         Layout.maximumWidth: parent.width * 0.56
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  B Bank XP  •  M Arcs/Director  •  F Dhyana  •  Shift+R Rest  •  ? Help")
+                        text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  B Bank XP  •  M Arcs/Director  •  F Dhyana  •  W Review  •  Shift+R Rest  •  ? Help")
                         color: "#767682"
                         font.pixelSize: 12
                     }
@@ -2293,6 +2336,333 @@ ApplicationWindow {
             }
         }
 
+        // Phase 3: Weekly Review, Rank-Up Gate Trials & Skill Mastery Perks Overlay (W)
+        Rectangle {
+            objectName: "reviewOverlay"
+            anchors.fill: parent
+            visible: win.reviewVisible
+            color: "#cc09090c"
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.reviewVisible = false
+            }
+
+            Rectangle {
+                width: Math.min(720, parent.width - 48)
+                height: Math.min(reviewOverlayLayout.implicitHeight + 44, parent.height - 32)
+                anchors.centerIn: parent
+                color: "#18181e"
+                radius: theme.radius
+                border.color: theme.accent
+                border.width: 1
+                clip: true
+
+                MouseArea {
+                    anchors.fill: parent
+                }
+
+                ColumnLayout {
+                    id: reviewOverlayLayout
+                    anchors.fill: parent
+                    anchors.margins: 22
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: qsTr("Weekly Review, Gate Trials & Skill Perks (W)")
+                            color: "#f4f4f6"
+                            font.pixelSize: 18
+                            font.bold: true
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Export Markdown")
+                            onClicked: backend.exportMarkdownJournal("")
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Close")
+                            onClicked: win.reviewVisible = false
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 54
+                        color: "#1c1c24"
+                        radius: Math.min(4, theme.radius)
+                        border.color: "#2c2c38"
+                        border.width: 1
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 4
+
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: backend.weeklyReview.summaryText || ""
+                                color: "#f4f4f6"
+                                font.pixelSize: 13
+                                font.bold: true
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: qsTr("Calibration: %1").arg(backend.calibrationSummary)
+                                color: theme.accent
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+
+                    // Weekly Reflection Row (+25 XP & +1 WISDOM)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            color: "#141418"
+                            radius: Math.min(4, theme.radius)
+                            border.color: reflectionInput.activeFocus ? theme.accent : "#272730"
+                            border.width: 1
+
+                            TextInput {
+                                id: reflectionInput
+                                objectName: "reflectionInput"
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: "#f4f4f6"
+                                font.pixelSize: 13
+                                clip: true
+                                text: backend.weeklyReview.reflectionText || ""
+
+                                Keys.onReturnPressed: {
+                                    if (reflectionInput.text.trim().length > 0) {
+                                        backend.submitWeeklyReflection(reflectionInput.text);
+                                        reflectionInput.focus = false;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: reflectionInput.text.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("1-line weekly reflection (awards +25 XP & +1 WISDOM)...")
+                                color: "#6c6c7a"
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            highlighted: !backend.weeklyReview.reflectionSubmitted
+                            text: backend.weeklyReview.reflectionSubmitted ? qsTr("Update Reflection") : qsTr("Save (+25 XP)")
+                            onClicked: {
+                                if (reflectionInput.text.trim().length > 0) {
+                                    backend.submitWeeklyReflection(reflectionInput.text);
+                                    reflectionInput.focus = false;
+                                }
+                            }
+                        }
+                    }
+
+                    // Rank-Up Gate Trials Section
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("RANK-UP GATE TRIALS")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.1
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 118
+                        clip: true
+                        spacing: 5
+                        model: backend.rankTrials
+
+                        delegate: Rectangle {
+                            width: ListView.view.width
+                            height: 36
+                            color: "#1c1c24"
+                            radius: Math.min(4, theme.radius)
+                            border.color: modelData.eligible ? theme.accent : "#282834"
+                            border.width: 1
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredHeight: 20
+                                    Layout.preferredWidth: trialBadgeText.implicitWidth + 10
+                                    color: modelData.status === "passed"
+                                           ? "#1e3a2a"
+                                           : (modelData.eligible ? theme.accent : "#252530")
+                                    radius: Math.min(3, theme.radius)
+
+                                    Text {
+                                        id: trialBadgeText
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: modelData.fromRank + "→" + modelData.toRank + " " + modelData.status.toUpperCase()
+                                        color: modelData.eligible ? theme.accentForeground : "#d4d4dc"
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: modelData.title + "  •  " + modelData.requirementSummary
+                                    color: "#d4d4dc"
+                                    font.pixelSize: 12
+                                }
+
+                                Button {
+                                    visible: modelData.eligible === true
+                                    focusPolicy: Qt.NoFocus
+                                    highlighted: true
+                                    text: qsTr("Start Trial")
+                                    onClicked: backend.startRankTrial(modelData.id)
+                                }
+                            }
+                        }
+                    }
+
+                    // Skill Mastery Perks Builder (Lv.10 / Lv.25 / Lv.50)
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("SKILL MASTERY PERKS (LV.10 / LV.25 / LV.50)")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.1
+                    }
+
+                    RowLayout {
+                        id: perkBuilderRow
+                        property int selectedLevel: 10
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.preferredWidth: 130
+                            Layout.preferredHeight: 34
+                            color: "#141418"
+                            radius: Math.min(4, theme.radius)
+                            border.color: perkSkillInput.activeFocus ? theme.accent : "#272730"
+                            border.width: 1
+
+                            TextInput {
+                                id: perkSkillInput
+                                objectName: "perkSkillInput"
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: "#f4f4f6"
+                                font.pixelSize: 12
+                                clip: true
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: perkSkillInput.text.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("#skill")
+                                color: "#6c6c7a"
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: "Lv." + perkBuilderRow.selectedLevel
+                            onClicked: {
+                                if (perkBuilderRow.selectedLevel === 10) perkBuilderRow.selectedLevel = 25;
+                                else if (perkBuilderRow.selectedLevel === 25) perkBuilderRow.selectedLevel = 50;
+                                else perkBuilderRow.selectedLevel = 10;
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            color: "#141418"
+                            radius: Math.min(4, theme.radius)
+                            border.color: perkRewardInput.activeFocus ? theme.accent : "#272730"
+                            border.width: 1
+
+                            TextInput {
+                                id: perkRewardInput
+                                objectName: "perkRewardInput"
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: "#f4f4f6"
+                                font.pixelSize: 12
+                                clip: true
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: perkRewardInput.text.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("Custom milestone reward...")
+                                color: "#6c6c7a"
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Set Perk")
+                            onClicked: {
+                                if (backend.setSkillPerk(perkSkillInput.text, perkBuilderRow.selectedLevel, perkRewardInput.text)) {
+                                    perkRewardInput.text = "";
+                                    perkSkillInput.focus = false;
+                                    perkRewardInput.focus = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Keyboard Shortcuts & Syntax Help Overlay
         Rectangle {
             anchors.fill: parent
@@ -2362,6 +2732,9 @@ ApplicationWindow {
 
                         Text { textFormat: Text.PlainText; text: "M / Y / N"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Open Main Quest Arcs & Director (M), Accept offer (Y), Dismiss offer (N)"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "W"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Open Weekly Review, Rank-Up Gate Trials, Skill Perks & Markdown Export"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Space / C / B"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest (Space/C) or Bank partial XP from tracked time (B)"); color: "#d4d4dc"; font.pixelSize: 13 }

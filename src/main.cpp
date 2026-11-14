@@ -441,6 +441,172 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
+    if (cmd == "review") {
+        QStringList textParts;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) != "--json")
+                textParts.append(args.at(i));
+        }
+        const QString reflection = textParts.join(' ').trimmed();
+        if (!reflection.isEmpty()) {
+            if (!backend.submitWeeklyReflection(reflection)) {
+                err << "Could not save weekly reflection\n";
+                return 1;
+            }
+        }
+        const QVariantMap rev = backend.weeklyReview();
+        if (jsonMode) {
+            QJsonObject obj = QJsonObject::fromVariantMap(rev);
+            obj["ok"] = true;
+            obj["message"] = backend.statusMessage();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << "WEEKLY REVIEW: " << rev.value("summaryText").toString() << "\n";
+            out << "CALIBRATION:   " << rev.value("calibrationSummary").toString() << "\n";
+            const QVariantList bars = rev.value("attrBars").toList();
+            for (const QVariant &bv : bars) {
+                const QVariantMap bm = bv.toMap();
+                out << QString("  %1 %2 %3\n")
+                           .arg(bm.value("name").toString(), -10)
+                           .arg(bm.value("bar").toString())
+                           .arg(bm.value("value").toInt());
+            }
+            if (rev.value("reflectionSubmitted").toBool()) {
+                out << "REFLECTION:    " << rev.value("reflectionText").toString() << "\n";
+            } else {
+                out << "REFLECTION:    (not submitted yet — run `levelup review \"...\"` for +25 XP & +1 WISDOM)\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "trial" || cmd == "trials") {
+        QString sub = "list";
+        int trialId = -1;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            const QString tok = args.at(i).toLower();
+            if (tok == "list" || tok == "start") {
+                sub = tok;
+            } else {
+                bool ok = false;
+                const int parsed = tok.toInt(&ok);
+                if (ok) trialId = parsed;
+            }
+        }
+        if (sub == "start") {
+            if (!backend.startRankTrial(trialId)) {
+                err << backend.statusMessage() << "\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["message"] = backend.statusMessage();
+                obj["trials"] = QJsonArray::fromVariantList(backend.rankTrials());
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
+        const QVariantList trials = backend.rankTrials();
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["rank"] = backend.rank();
+            obj["level"] = backend.level();
+            obj["trials"] = QJsonArray::fromVariantList(trials);
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            for (const QVariant &tv : trials) {
+                const QVariantMap tm = tv.toMap();
+                out << QString("#%1 | Rank %2 -> %3 | [%4] %5 | %6 | +%7 XP\n")
+                           .arg(tm.value("id").toInt())
+                           .arg(tm.value("fromRank").toString())
+                           .arg(tm.value("toRank").toString())
+                           .arg(tm.value("status").toString().toUpper())
+                           .arg(tm.value("title").toString())
+                           .arg(tm.value("requirementSummary").toString())
+                           .arg(tm.value("xpReward").toInt());
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "perk" || cmd == "perks") {
+        QStringList cleanArgs;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) != "--json")
+                cleanArgs.append(args.at(i));
+        }
+        if (cleanArgs.isEmpty() || cleanArgs.first().toLower() == "list") {
+            const QVariantList perks = backend.skillPerks();
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["perks"] = QJsonArray::fromVariantList(perks);
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else if (perks.isEmpty()) {
+                out << "No skill perks configured (run `levelup perk <skill> <10|25|50> <reward>`)\n";
+            } else {
+                for (const QVariant &pv : perks) {
+                    const QVariantMap pm = pv.toMap();
+                    out << QString("#%1 Lv.%2 [%3]: %4\n")
+                               .arg(pm.value("skill").toString())
+                               .arg(pm.value("atLevel").toInt())
+                               .arg(pm.value("unlocked").toBool() ? "UNLOCKED" : "LOCKED")
+                               .arg(pm.value("reward").toString());
+                }
+            }
+            return 0;
+        }
+        if (cleanArgs.size() < 3) {
+            err << "Usage: levelup perk <skill> <10|25|50> <reward>\n";
+            return 1;
+        }
+        const QString skillName = cleanArgs.at(0);
+        bool okLvl = false;
+        const int atLevel = cleanArgs.at(1).toInt(&okLvl);
+        const QString reward = cleanArgs.mid(2).join(' ');
+        if (!okLvl || !backend.setSkillPerk(skillName, atLevel, reward)) {
+            err << backend.statusMessage() << "\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["message"] = backend.statusMessage();
+            obj["perks"] = QJsonArray::fromVariantList(backend.skillPerks());
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << backend.statusMessage() << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "export") {
+        QString targetPath;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) != "--json" && targetPath.isEmpty())
+                targetPath = args.at(i);
+        }
+        const QString exported = backend.exportMarkdownJournal(targetPath);
+        if (exported.isEmpty()) {
+            err << "Failed to export Markdown journal\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["path"] = exported;
+            obj["message"] = backend.statusMessage();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << backend.statusMessage() << "\n";
+        }
+        return 0;
+    }
+
     err << "Unknown command: " << cmd << "\n";
     return 1;
 }

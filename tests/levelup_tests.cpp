@@ -72,15 +72,19 @@ private slots:
 
         // 7. Time finished -> Deadline syntax appears next
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m")));
-        QCOMPARE(ghost.toString(), QString(" ^today | ^tomorrow | ^fri | ^3d | #skill"));
+        QCOMPARE(ghost.toString(), QString(" ^today | ^tomorrow | ^fri | ^3d | #skill | &arc"));
 
         // 8. Partial deadline -> completes deadline
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m ^to")));
         QCOMPARE(ghost.toString(), QString("day  (^tomorrow)"));
 
-        // 9. Deadline finished -> Skill syntax appears last
+        // 9. Deadline finished -> Skill & Arc syntax appears next
         QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m ^today")));
-        QCOMPARE(ghost.toString(), QString(" #skill"));
+        QCOMPARE(ghost.toString(), QString(" #skill | &arc"));
+
+        // 10. Skill finished -> Arc syntax appears last
+        QVERIFY(QMetaObject::invokeMethod(win, "computeGhostText", Q_RETURN_ARG(QVariant, ghost), Q_ARG(QVariant, "Study ML @work !hard ~45m ^today #ml")));
+        QCOMPARE(ghost.toString(), QString(" &arc"));
     }
 
     void qmlTabCompletionAndCycling()
@@ -1104,11 +1108,245 @@ private slots:
         QCOMPARE(code, 0);
         QVERIFY(undoObj.value("ok").toBool());
 
-        // 5. Invalid commands return non-zero exit code
+        // 5. Phase 2 CLI subcommands: log, quests, director, hook
+        const QJsonObject logObj = QJsonDocument::fromJson(
+            runCliCmd({"log", "Shipped CLI feature @work !med ~30m #cli &Release-v2", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(logObj.value("ok").toBool());
+
+        const QJsonObject dirObj = QJsonDocument::fromJson(
+            runCliCmd({"director", "list", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(!dirObj.value("guna_state").toString().isEmpty());
+        QVERIFY(dirObj.value("offers").toArray().size() >= 1);
+
+        const QJsonObject accObj = QJsonDocument::fromJson(
+            runCliCmd({"director", "accept", "0", "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(accObj.value("ok").toBool());
+
+        QDir(dir.path()).mkpath("repo/.git/hooks");
+        const QString repoPath = dir.filePath("repo");
+        const QJsonObject hookInstallObj = QJsonDocument::fromJson(
+            runCliCmd({"hook", "install", repoPath, "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(hookInstallObj.value("installed").toBool());
+
+        const QJsonObject hookRemoveObj = QJsonDocument::fromJson(
+            runCliCmd({"hook", "remove", repoPath, "--json"}, &code)).object();
+        QCOMPARE(code, 0);
+        QVERIFY(!hookRemoveObj.value("installed").toBool());
+
+        // 6. Invalid commands return non-zero exit code
         runCliCmd({"unknown_cmd"}, &code);
         QCOMPARE(code, 1);
         runCliCmd({"done"}, &code);
         QCOMPARE(code, 1);
+    }
+
+    void phase2MainQuestArcLifecycleLinkedEstimatesAndAutoCompletion()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        // 1. Parse &arc syntax
+        const ParsedTask parsed = Backend::parseTaskString("Implement backprop @academics !hard ~45m ^tomorrow #ml &ML-Course");
+        QCOMPARE(parsed.title, QString("Implement backprop"));
+        QCOMPARE(parsed.questArc, QString("ML Course"));
+
+        // 2. Add two tasks linked to the same Main Quest arc (&ML-Course)
+        QVERIFY(backend.addTask("Linear Algebra Review @academics !med ~30m &ML-Course"));
+        QVERIFY(backend.addTask("Implement Backprop @academics !hard ~60m &ML-Course"));
+        QCOMPARE(backend.questArcs().size(), 1);
+
+        QVariantMap arc = backend.questArcs().first().toMap();
+        const int arcId = arc.value("id").toInt();
+        QVERIFY(arcId > 0);
+        QCOMPARE(arc.value("title").toString(), QString("ML Course"));
+        QCOMPARE(arc.value("totalTasks").toInt(), 2);
+        QCOMPARE(arc.value("completedTasks").toInt(), 0);
+        QCOMPARE(arc.value("progressPct").toInt(), 0);
+        QCOMPARE(arc.value("remainingMinutes").toInt(), 90);
+        QVERIFY(backend.questStripSummary().contains("ML Course 0%"));
+
+        // 3. Complete first task in the arc -> progress becomes 50% (1/2), remaining = 60m
+        int firstTaskId = -1;
+        int secondTaskId = -1;
+        for (const QVariant &v : backend.tasks()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("title").toString() == "Linear Algebra Review")
+                firstTaskId = m.value("id").toInt();
+            else if (m.value("title").toString() == "Implement Backprop")
+                secondTaskId = m.value("id").toInt();
+        }
+        QVERIFY(firstTaskId > 0 && secondTaskId > 0);
+        QVERIFY(backend.completeTask(firstTaskId));
+
+        QCOMPARE(backend.questArcs().size(), 1);
+        arc = backend.questArcs().first().toMap();
+        QCOMPARE(arc.value("completedTasks").toInt(), 1);
+        QCOMPARE(arc.value("totalTasks").toInt(), 2);
+        QCOMPARE(arc.value("progressPct").toInt(), 50);
+        QCOMPARE(arc.value("remainingMinutes").toInt(), 60);
+
+        // 4. Complete second (final) task in the arc -> arc auto-completes and awards +100 XP bonus!
+        QVERIFY(backend.completeTask(secondTaskId));
+        QCOMPARE(backend.questArcs().size(), 0); // No active arcs left since ML Course is now completed!
+        // Total XP earned: 35 (first task) + 106 (60m hard second task) + 100 (Main Quest arc bonus) = 241 XP
+        // Level 1 requires 100 XP -> Level 2 with 141 XP!
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 141);
+
+        // 5. Undo the arc completion event, then undo the second task -> arc is active again at 50%!
+        QVERIFY(backend.undoLastEvent()); // undoes quest_complete (+100 XP)
+        QCOMPARE(backend.questArcs().size(), 1);
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 41);
+
+        QVERIFY(backend.undoLastEvent()); // undoes second task (+106 XP)
+        QCOMPARE(backend.level(), 1);
+        QCOMPARE(backend.totalXp(), 35);
+        QCOMPARE(backend.questArcs().first().toMap().value("progressPct").toInt(), 50);
+    }
+
+    void phase2SystemDirectorRulesAcceptDismissAndGunas()
+    {
+        QTemporaryDir dir;
+        const QString dbFile = dir.filePath("levelup.db");
+        Backend backend(dbFile);
+
+        // 1. Fresh database has rhythmDays == 0 -> Guna state is Tamas (Inertia), Director offers activation + attr_gap
+        QCOMPARE(backend.gunaState(), QString("Tamas"));
+        QVERIFY(backend.directorOffers().size() >= 2);
+        QCOMPARE(backend.directorOffers().first().toMap().value("reason").toString(), QString("activation"));
+
+        // 2. Dismiss top offer -> logged in director_log and removed from today's offers
+        const QString dismissedTitle = backend.directorOffers().first().toMap().value("title").toString();
+        QVERIFY(backend.dismissDirectorOffer(0));
+        for (const QVariant &v : backend.directorOffers()) {
+            QVERIFY(v.toMap().value("title").toString() != dismissedTitle);
+        }
+
+        // 3. Accept next offer (attr_gap) -> creates an active task with source == 'director'
+        const QString acceptedTitle = backend.directorOffers().first().toMap().value("title").toString();
+        QVERIFY(backend.acceptDirectorOffer(0));
+        int directorTaskId = -1;
+        for (const QVariant &v : backend.tasks()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("title").toString() == acceptedTitle) {
+                directorTaskId = m.value("id").toInt();
+                QCOMPARE(m.value("source").toString(), QString("director"));
+                break;
+            }
+        }
+        QVERIFY(directorTaskId > 0);
+        QVERIFY(backend.completeTask(directorTaskId));
+
+        // 4. Test Sattva (+5% clarity bonus) when rhythm >= 3 with at least 1 rest day
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "phase2_guna_test");
+            db.setDatabaseName(dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            const QDate today = QDate::currentDate();
+            q.prepare("INSERT OR REPLACE INTO day_state (day, kind) VALUES (?, 'active')");
+            q.addBindValue(today.addDays(-1).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+            q.prepare("INSERT OR REPLACE INTO day_state (day, kind) VALUES (?, 'rest')");
+            q.addBindValue(today.addDays(-2).toString(Qt::ISODate));
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("phase2_guna_test");
+        backend.refresh();
+
+        // Today (active) + yesterday (active) + 2 days ago (rest) = 3 rhythm days with 1 rest day -> Sattva +5%!
+        QCOMPARE(backend.rhythmDays(), 3);
+        QCOMPARE(backend.gunaState(), QString("Sattva"));
+        QVERIFY(backend.gunaSummary().contains("+5%"));
+
+        // Verify a 30m med task (35 base XP) previews and awards round(35 * 1.05) = 37 XP under Sattva!
+        QVERIFY(backend.addTask("Sattva Clarity Task @personal !med ~30m"));
+        const QVariantMap sattvaTask = backend.tasks().first().toMap();
+        QCOMPARE(sattvaTask.value("xpReward").toInt(), 37);
+        const int xpBefore = backend.totalXp();
+        QVERIFY(backend.completeTask(sattvaTask.value("id").toInt()));
+        QCOMPARE(backend.totalXp() - xpBefore, 37);
+
+        // 5. Complete tasks up to fatigueThreshold (5) -> Guna transitions to Rajas (Overdrive)!
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(backend.addTask(QString("Extra Task %1 @work !easy ~15m").arg(i)));
+            QVERIFY(backend.completeSelectedTask());
+        }
+        QCOMPARE(backend.dailyDoneCount(), 5);
+        QCOMPARE(backend.gunaState(), QString("Rajas"));
+    }
+
+    void phase2PartialCreditTrimSessionLogAndGitHooks()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("levelup.db"));
+
+        // 1. Add a 60m hard quest, log 30m of Dhyana, and bank partial credit
+        QVERIFY(backend.addTask("Deep Architecture Refactor @work !hard ~60m"));
+        const int taskId = backend.tasks().first().toMap().value("id").toInt();
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.stopSession(taskId, 1800)); // 30m tracked
+        QCOMPARE(backend.totalXp(), 0); // Not banked yet
+
+        // Bank partial XP for the 30m logged so far -> 30m !hard = 75 XP
+        const QVariantMap beforeBank = backend.tasks().first().toMap();
+        QCOMPARE(beforeBank.value("unbankedPartialXp").toInt(), 75);
+        QVERIFY(backend.claimPartialCredit(taskId));
+        QCOMPARE(backend.totalXp(), 75);
+
+        // Calling claimPartialCredit again without new tracked time returns false
+        QVERIFY(!backend.claimPartialCredit(taskId));
+
+        // Log another 30m (total 60m tracked on the 60m hard quest -> full value = floor(75 * sqrt(2)) = 106 XP)
+        // Preview XP should show only the remaining unbanked 106 - 75 = 31 XP!
+        QVERIFY(backend.startQuestSession(taskId));
+        QVERIFY(backend.stopSession(taskId, 1800));
+        const QVariantMap afterSecondSession = backend.tasks().first().toMap();
+        QCOMPARE(afterSecondSession.value("xpReward").toInt(), 31);
+
+        // Complete the quest -> awards only the remaining 31 XP so total XP is 75 + 31 = 106 (1 level up -> Level 2, 6 XP)!
+        QVERIFY(backend.completeTask(taskId));
+        QCOMPARE(backend.level(), 2);
+        QCOMPARE(backend.totalXp(), 6);
+
+        // 2. Test trimSession on the most recent Dhyana session
+        QVERIFY(!backend.recentSessions().isEmpty());
+        const int lastSid = backend.recentSessions().first().toMap().value("id").toInt();
+        QCOMPARE(backend.recentSessions().first().toMap().value("activeSecs").toInt(), 1800);
+        QVERIFY(backend.trimSession(lastSid, 20)); // trim from 30m to 20m (1200s)
+        QCOMPARE(backend.recentSessions().first().toMap().value("activeSecs").toInt(), 1200);
+
+        // 3. Test logCompletedTask
+        QVERIFY(backend.logCompletedTask("Quick Bugfix @work !easy ~15m #git"));
+        QCOMPARE(backend.dailyDoneCount(), 2);
+
+        // 4. Test opt-in Git Hook install/status/remove (preserving existing hook content)
+        const QString repoDir = dir.filePath("sample_repo");
+        QDir().mkpath(repoDir + "/.git/hooks");
+        const QString hookFile = repoDir + "/.git/hooks/post-commit";
+        write(hookFile, "#!/usr/bin/env bash\necho 'existing hook'\n");
+
+        QVERIFY(!Backend::isGitHookInstalled(repoDir));
+        QString hookMsg;
+        QVERIFY(Backend::installGitHook(repoDir, &hookMsg));
+        QVERIFY(Backend::isGitHookInstalled(repoDir));
+
+        QFile hf(hookFile);
+        QVERIFY(hf.open(QIODevice::ReadOnly));
+        const QString hookContent = QString::fromUtf8(hf.readAll());
+        hf.close();
+        QVERIFY(hookContent.contains("echo 'existing hook'"));
+        QVERIFY(hookContent.contains("levelup log"));
+
+        QVERIFY(Backend::removeGitHook(repoDir, &hookMsg));
+        QVERIFY(!Backend::isGitHookInstalled(repoDir));
+        QVERIFY(QFile::exists(hookFile)); // preserved because 'echo existing hook' was present!
     }
 
     void deleteQuestAndSelectionNavigation()

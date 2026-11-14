@@ -148,15 +148,157 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
-    if (cmd == "add") {
+    if (cmd == "add" || cmd == "log") {
         QStringList specParts;
         for (int i = 2; i < args.size(); ++i) {
             if (args.at(i) != "--json")
                 specParts.append(args.at(i));
         }
         const QString spec = specParts.join(' ').trimmed();
-        if (!backend.addTask(spec)) {
-            err << "Failed to add task\n";
+        const bool ok = (cmd == "log") ? backend.logCompletedTask(spec) : backend.addTask(spec);
+        if (!ok) {
+            err << (cmd == "log" ? "Failed to log completed task\n" : "Failed to add task\n");
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["message"] = backend.statusMessage();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << backend.statusMessage() << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "hook") {
+        QString sub = "status";
+        QString repoPath;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            const QString tok = args.at(i).trimmed();
+            if (tok == "install" || tok == "remove" || tok == "status") {
+                sub = tok;
+            } else if (repoPath.isEmpty()) {
+                repoPath = tok;
+            }
+        }
+        QString msg;
+        bool ok = true;
+        if (sub == "install") {
+            ok = Backend::installGitHook(repoPath, &msg);
+        } else if (sub == "remove") {
+            ok = Backend::removeGitHook(repoPath, &msg);
+        } else {
+            const bool installed = Backend::isGitHookInstalled(repoPath);
+            msg = installed ? QStringLiteral("LevelUp git hook is installed") : QStringLiteral("LevelUp git hook is not installed");
+        }
+        if (!ok) {
+            err << msg << "\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["installed"] = Backend::isGitHookInstalled(repoPath);
+            obj["message"] = msg;
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << msg << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "quests") {
+        const QVariantList arcs = backend.questArcs();
+        if (jsonMode) {
+            out << QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(arcs)).toJson(QJsonDocument::Compact)) << "\n";
+        } else if (arcs.isEmpty()) {
+            out << "No active Main Quest arcs (tag quests with &arc)\n";
+        } else {
+            for (const QVariant &v : arcs) {
+                const QVariantMap a = v.toMap();
+                out << QString("#%1 | [%2] %3 | %4/%5 (%6%) | ~%7m left | +%8 XP bonus\n")
+                           .arg(a.value("id").toInt())
+                           .arg(a.value("questType").toString())
+                           .arg(a.value("title").toString())
+                           .arg(a.value("completedTasks").toInt())
+                           .arg(a.value("totalTasks").toInt())
+                           .arg(a.value("progressPct").toInt())
+                           .arg(a.value("remainingMinutes").toInt())
+                           .arg(a.value("xpReward").toInt());
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "director") {
+        QString sub = "list";
+        int idx = 0;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            const QString tok = args.at(i).toLower();
+            if (tok == "list" || tok == "accept" || tok == "dismiss") {
+                sub = tok;
+            } else {
+                bool ok = false;
+                const int parsed = tok.toInt(&ok);
+                if (ok && parsed >= 0)
+                    idx = parsed;
+            }
+        }
+        if (sub == "accept" || sub == "dismiss") {
+            const bool ok = (sub == "accept") ? backend.acceptDirectorOffer(idx) : backend.dismissDirectorOffer(idx);
+            if (!ok) {
+                err << "No Director offer at index " << idx << "\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["message"] = backend.statusMessage();
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
+        const QVariantList offers = backend.directorOffers();
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["guna_state"] = backend.gunaState();
+            obj["guna_summary"] = backend.gunaSummary();
+            obj["offers"] = QJsonArray::fromVariantList(offers);
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << "GUNA: " << backend.gunaSummary() << "\n";
+            for (int i = 0; i < offers.size(); ++i) {
+                const QVariantMap o = offers.at(i).toMap();
+                out << QString("[%1] (%2) %3 — %4 [%5 %6m]\n")
+                           .arg(i)
+                           .arg(o.value("reason").toString())
+                           .arg(o.value("title").toString())
+                           .arg(o.value("reasonLabel").toString())
+                           .arg(o.value("difficulty").toString())
+                           .arg(o.value("estimatedMinutes").toInt());
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "bank") {
+        int id = -1;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) != "--json") {
+                bool ok = false;
+                id = args.at(i).toInt(&ok);
+                if (ok) break;
+            }
+        }
+        if (id <= 0 || !backend.claimPartialCredit(id)) {
+            err << "Could not bank partial XP for task #" << id << "\n";
             return 1;
         }
         if (jsonMode) {

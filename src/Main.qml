@@ -19,8 +19,9 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool dhyanaVisible: false
+    property bool questsVisible: false
     property int focusPromptTaskId: -1
-    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus
+    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus
 
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
@@ -74,6 +75,7 @@ ApplicationWindow {
         let hasTime = false;
         let hasDeadline = false;
         let hasSkill = false;
+        let hasArc = false;
         let categoryId = 4;
         let difficulty = "med";
 
@@ -113,6 +115,8 @@ ApplicationWindow {
                 }
             } else if (lower.startsWith("#") && lower.length > 1) {
                 hasSkill = true;
+            } else if (lower.startsWith("&") && lower.length > 1) {
+                hasArc = true;
             }
         }
 
@@ -131,6 +135,7 @@ ApplicationWindow {
             hasTime: hasTime,
             hasDeadline: hasDeadline,
             hasSkill: hasSkill,
+            hasArc: hasArc,
             categoryId: categoryId,
             difficulty: difficulty
         };
@@ -228,10 +233,26 @@ ApplicationWindow {
                     return candidate.slice(lower.length);
                 }
             }
+        }
+
+        // If actively typing an &arc token
+        if (lower.startsWith("&")) {
+            if (lower === "&") {
+                if (backend.questArcs.length > 0) {
+                    return backend.questArcs[0].title.replace(/\s+/g, "-");
+                }
+                return "main-arc";
+            }
+            for (let i = 0; i < backend.questArcs.length; ++i) {
+                const slug = "&" + backend.questArcs[i].title.replace(/\s+/g, "-");
+                if (slug.toLowerCase().startsWith(lower) && slug.length > lower.length) {
+                    return slug.slice(lower.length);
+                }
+            }
             return "";
         }
 
-        // Step-by-step syntax prompt in order: Category -> Difficulty -> Time -> Deadline -> Skill
+        // Step-by-step syntax prompt in order: Category -> Difficulty -> Time -> Deadline -> Skill -> Arc
         if (!state.hasCategory) {
             return sep + "@academics | @work | @health | @personal | @selfgrowth";
         }
@@ -246,10 +267,13 @@ ApplicationWindow {
             return sep + "~15m | ~30m | ~45m | ~1h | ~90m";
         }
         if (!state.hasDeadline) {
-            return sep + "^today | ^tomorrow | ^fri | ^3d | #skill";
+            return sep + "^today | ^tomorrow | ^fri | ^3d | #skill | &arc";
         }
         if (!state.hasSkill) {
-            return sep + "#skill";
+            return sep + "#skill | &arc";
+        }
+        if (!state.hasArc) {
+            return sep + "&arc";
         }
         return "";
     }
@@ -311,6 +335,21 @@ ApplicationWindow {
             }
             return;
         }
+        if (lower.startsWith("&")) {
+            if (backend.questArcs.length > 0) {
+                for (let i = 0; i < backend.questArcs.length; ++i) {
+                    const slug = "&" + backend.questArcs[i].title.replace(/\s+/g, "-");
+                    if (slug.toLowerCase().startsWith(lower)) {
+                        replaceActiveToken(slug);
+                        return;
+                    }
+                }
+            }
+            if (lower === "&") {
+                replaceActiveToken("&main-arc");
+            }
+            return;
+        }
 
         const sep = state.endsWithSpace ? "" : " ";
         if (!state.hasCategory) {
@@ -324,6 +363,11 @@ ApplicationWindow {
             taskInput.text = raw + sep + "^today";
         } else if (!state.hasSkill) {
             taskInput.text = raw + sep + "#skill";
+        } else if (!state.hasArc) {
+            const defaultArc = backend.questArcs.length > 0
+                ? ("&" + backend.questArcs[0].title.replace(/\s+/g, "-"))
+                : "&main-arc";
+            taskInput.text = raw + sep + defaultArc;
         }
         taskInput.cursorPosition = taskInput.text.length;
     }
@@ -340,6 +384,8 @@ ApplicationWindow {
         onActivated: {
             if (win.focusPromptTaskId > 0) {
                 win.focusPromptTaskId = -1;
+            } else if (win.questsVisible) {
+                win.questsVisible = false;
             } else if (win.dhyanaVisible) {
                 win.dhyanaVisible = false;
             } else if (win.helpVisible) {
@@ -347,6 +393,7 @@ ApplicationWindow {
             } else if (win.inputFocused) {
                 taskInput.focus = false;
                 customMinutesInput.focus = false;
+                newArcInput.focus = false;
             }
         }
     }
@@ -383,7 +430,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Return"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.startSelectedQuestSession()
     }
     Shortcut {
@@ -399,45 +446,69 @@ ApplicationWindow {
         onActivated: win.dhyanaVisible = !win.dhyanaVisible
     }
     Shortcut {
+        sequence: "M"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0
+        onActivated: win.questsVisible = !win.questsVisible
+    }
+    Shortcut {
+        sequence: "Y"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0 && backend.directorOffers.length > 0
+        onActivated: backend.acceptDirectorOffer(0)
+    }
+    Shortcut {
+        sequence: "N"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && win.focusPromptTaskId < 0 && backend.directorOffers.length > 0
+        onActivated: backend.dismissDirectorOffer(0)
+    }
+    Shortcut {
+        sequence: "B"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
+        onActivated: backend.claimSelectedPartialCredit()
+    }
+    Shortcut {
         sequence: "Q"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: Qt.quit()
     }
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: win.requestCompleteSelected()
     }
     Shortcut {
         sequence: "C"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: win.requestCompleteSelected()
     }
     Shortcut {
         sequence: "A"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: taskInput.forceActiveFocus()
     }
     Shortcut {
         sequence: "/"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: taskInput.forceActiveFocus()
     }
     Shortcut {
         sequence: "D"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.deleteSelectedTask()
     }
     Shortcut {
         sequence: "Delete"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.deleteSelectedTask()
     }
     Shortcut {
@@ -448,43 +519,43 @@ ApplicationWindow {
     Shortcut {
         sequence: "U"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.undoLastEvent()
     }
     Shortcut {
         sequence: "Shift+R"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.toggleRestDay()
     }
     Shortcut {
         sequence: "R"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.refresh()
     }
     Shortcut {
         sequence: "Down"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectNext()
     }
     Shortcut {
         sequence: "J"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectNext()
     }
     Shortcut {
         sequence: "Up"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectPrevious()
     }
     Shortcut {
         sequence: "K"
         context: Qt.ApplicationShortcut
-        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && win.focusPromptTaskId < 0
+        enabled: !win.inputFocused && !win.helpVisible && !win.dhyanaVisible && !win.questsVisible && win.focusPromptTaskId < 0
         onActivated: backend.selectPrevious()
     }
 
@@ -775,6 +846,12 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
+                            text: qsTr("Arcs & Director")
+                            onClicked: win.questsVisible = !win.questsVisible
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
                             text: backend.dhyanaActive
                                   ? (backend.dhyanaPaused
                                      ? ("⏸ " + backend.dhyanaFormattedTime)
@@ -891,10 +968,59 @@ ApplicationWindow {
                             textFormat: Text.PlainText
                             text: parent.historyHint.length > 0
                                   ? ("⏱ " + parent.historyHint + "  •  " + qsTr("Press Tab to use suggested time"))
-                                  : qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^tomorrow ^fri ^3d  •  #skill")
+                                  : qsTr("Tab Autocomplete  •  @category  •  !easy !med !hard !epic  •  ~30m ~1h  •  ^today ^fri  •  #skill  •  &arc")
                             color: parent.historyHint.length > 0 ? theme.accent : "#767682"
                             font.pixelSize: 11
                             font.bold: parent.historyHint.length > 0
+                        }
+                    }
+
+                    // Phase 2: Single-Row Main Quest & System Director Strip
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        color: "#16161a"
+                        radius: Math.min(4, theme.radius)
+                        border.color: backend.directorOffers.length > 0 ? "#323244" : "#272730"
+                        border.width: 1
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 10
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: backend.questStripSummary
+                                color: "#d4d4dc"
+                                font.pixelSize: 12
+                                font.bold: true
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.questsVisible = !win.questsVisible
+                                }
+                            }
+
+                            Button {
+                                visible: backend.directorOffers.length > 0
+                                focusPolicy: Qt.NoFocus
+                                flat: true
+                                text: qsTr("[Y] Accept")
+                                onClicked: backend.acceptDirectorOffer(0)
+                            }
+
+                            Button {
+                                visible: backend.directorOffers.length > 0
+                                focusPolicy: Qt.NoFocus
+                                flat: true
+                                text: qsTr("[N] Dismiss")
+                                onClicked: backend.dismissDirectorOffer(0)
+                            }
                         }
                     }
 
@@ -1066,6 +1192,32 @@ ApplicationWindow {
                                                 }
 
                                                 Text {
+                                                    visible: (modelData.questTitle || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: "•"
+                                                    color: "#585864"
+                                                    font.pixelSize: 12
+                                                }
+
+                                                Text {
+                                                    visible: (modelData.questTitle || "").length > 0
+                                                    textFormat: Text.PlainText
+                                                    text: "&" + (modelData.questTitle || "")
+                                                    color: theme.accent
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                }
+
+                                                Text {
+                                                    visible: (modelData.source || "user") === "director"
+                                                    textFormat: Text.PlainText
+                                                    text: "• [SYSTEM]"
+                                                    color: "#ffaa5c"
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                }
+
+                                                Text {
                                                     visible: modelData.skills.length > 0
                                                     textFormat: Text.PlainText
                                                     text: "•"
@@ -1088,6 +1240,15 @@ ApplicationWindow {
                                                     visible: modelData.skills.length === 0
                                                 }
                                             }
+                                        }
+
+                                        // Bank Partial XP Button (when unfinished quest has unbanked tracked time)
+                                        Button {
+                                            visible: (modelData.unbankedPartialXp || 0) > 0
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Bank +%1 XP [B]").arg(win.fmtInt(modelData.unbankedPartialXp || 0))
+                                            onClicked: backend.claimPartialCredit(modelData.id)
                                         }
 
                                         // XP Reward Badge
@@ -1239,7 +1400,7 @@ ApplicationWindow {
                         Layout.maximumWidth: parent.width * 0.54
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  F Dhyana  •  Shift+R Rest  •  D Delete  •  ? Help")
+                        text: qsTr("A Add  •  Enter Focus  •  Space Complete  •  B Bank XP  •  M Arcs/Director  •  F Dhyana  •  Shift+R Rest  •  ? Help")
                         color: "#767682"
                         font.pixelSize: 12
                     }
@@ -1394,7 +1555,7 @@ ApplicationWindow {
                             model: backend.recentSessions
                             delegate: Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 30
+                                Layout.preferredHeight: 34
                                 color: "#1c1c22"
                                 radius: Math.min(4, theme.radius)
 
@@ -1428,6 +1589,21 @@ ApplicationWindow {
                                         font.pixelSize: 12
                                         font.bold: true
                                     }
+
+                                    Button {
+                                        focusPolicy: Qt.NoFocus
+                                        flat: true
+                                        text: "-5m"
+                                        enabled: (modelData.activeMinutes || 1) > 5
+                                        onClicked: backend.trimSession(modelData.id, Math.max(1, (modelData.activeMinutes || 6) - 5))
+                                    }
+
+                                    Button {
+                                        focusPolicy: Qt.NoFocus
+                                        flat: true
+                                        text: "+5m"
+                                        onClicked: backend.trimSession(modelData.id, (modelData.activeMinutes || 1) + 5)
+                                    }
                                 }
                             }
                         }
@@ -1436,6 +1612,296 @@ ApplicationWindow {
                             visible: backend.recentSessions.length === 0
                             textFormat: Text.PlainText
                             text: qsTr("No completed Dhyana sessions yet")
+                            color: "#585864"
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Main Quest Arcs & System Director Overlay (M)
+        Rectangle {
+            anchors.fill: parent
+            visible: win.questsVisible
+            color: "#cc09090c"
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.questsVisible = false
+            }
+
+            Rectangle {
+                width: Math.min(680, parent.width - 48)
+                height: Math.min(questsOverlayLayout.implicitHeight + 48, parent.height - 32)
+                anchors.centerIn: parent
+                color: "#18181e"
+                radius: theme.radius
+                border.color: theme.accent
+                border.width: 1
+                clip: true
+
+                MouseArea {
+                    anchors.fill: parent
+                }
+
+                ColumnLayout {
+                    id: questsOverlayLayout
+                    anchors.fill: parent
+                    anchors.margins: 24
+                    spacing: 14
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: qsTr("Main Quest Arcs & System Director")
+                                color: "#f4f4f6"
+                                font.pixelSize: 18
+                                font.bold: true
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: backend.gunaSummary
+                                color: theme.accent
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+                        }
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Close")
+                            onClicked: win.questsVisible = false
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("SYSTEM DIRECTOR OFFERS  (Press Y to Accept top offer, N to Dismiss)")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.1
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: backend.directorOffers
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 50
+                                color: "#1c1c22"
+                                radius: Math.min(4, theme.radius)
+                                border.color: "#2c2c38"
+                                border.width: 1
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: modelData.title
+                                            color: "#f4f4f6"
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: modelData.reasonLabel + "  •  " + modelData.difficulty + " ~" + modelData.estimatedMinutes + "m"
+                                            color: "#9a9aa6"
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    Button {
+                                        focusPolicy: Qt.NoFocus
+                                        highlighted: index === 0
+                                        text: qsTr("Accept")
+                                        onClicked: backend.acceptDirectorOffer(index)
+                                    }
+
+                                    Button {
+                                        focusPolicy: Qt.NoFocus
+                                        flat: true
+                                        text: qsTr("Dismiss")
+                                        onClicked: backend.dismissDirectorOffer(index)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: backend.directorOffers.length === 0
+                            textFormat: Text.PlainText
+                            text: qsTr("All current System Director recommendations handled for today")
+                            color: "#585864"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("MAIN QUEST ARCS  (Tag tasks with &arc-name to link)")
+                        color: "#8e8e98"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.1
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            color: "#16161a"
+                            radius: Math.min(4, theme.radius)
+                            border.color: newArcInput.activeFocus ? theme.accent : "#272730"
+                            border.width: 1
+
+                            TextInput {
+                                id: newArcInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: "#f4f4f6"
+                                font.pixelSize: 13
+                                clip: true
+
+                                Keys.onReturnPressed: {
+                                    const t = newArcInput.text.trim();
+                                    if (t.length > 0) {
+                                        backend.addQuestArc(t, "main", 100);
+                                        newArcInput.text = "";
+                                        newArcInput.focus = false;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: newArcInput.text.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("New Main Quest arc title (e.g. ML Course)...")
+                                color: "#6c6c7a"
+                                font.pixelSize: 13
+                            }
+                        }
+
+                        Button {
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Create Arc")
+                            enabled: newArcInput.text.trim().length > 0
+                            onClicked: {
+                                const t = newArcInput.text.trim();
+                                if (t.length > 0) {
+                                    backend.addQuestArc(t, "main", 100);
+                                    newArcInput.text = "";
+                                    newArcInput.focus = false;
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: backend.questArcs
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 54
+                                color: "#1c1c22"
+                                radius: Math.min(4, theme.radius)
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: "&" + modelData.title
+                                            color: "#f4f4f6"
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("%1/%2 tasks (%3%) • ~%4m left • +%5 XP")
+                                                  .arg(win.fmtInt(modelData.completedTasks))
+                                                  .arg(win.fmtInt(modelData.totalTasks))
+                                                  .arg(win.fmtInt(modelData.progressPct))
+                                                  .arg(win.fmtInt(modelData.remainingMinutes))
+                                                  .arg(win.fmtInt(modelData.xpReward))
+                                            color: theme.accent
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Delete")
+                                            onClicked: backend.deleteQuestArc(modelData.id)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 6
+                                        color: "#101014"
+                                        radius: Math.min(3, theme.radius)
+
+                                        Rectangle {
+                                            width: parent.width * Math.min(1, Math.max(0, modelData.progressPct / 100.0))
+                                            height: parent.height
+                                            color: theme.accent
+                                            radius: Math.min(3, theme.radius)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: backend.questArcs.length === 0
+                            textFormat: Text.PlainText
+                            text: qsTr("No active Main Quest arcs yet — create one above or tag any quest with &arc-name")
                             color: "#585864"
                             font.pixelSize: 12
                         }
@@ -1647,7 +2113,7 @@ ApplicationWindow {
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Focus new quest input"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Tab"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, ^deadline, #skill"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Autocomplete or cycle @category, !difficulty, ~time, ^deadline, #skill, &arc"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Enter"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Start or pause/resume Dhyana focus timer on selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
@@ -1655,8 +2121,11 @@ ApplicationWindow {
                         Text { textFormat: Text.PlainText; text: "P / F"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Pause/resume active timer (P) or open Dhyana Time Ledger (F)"); color: "#d4d4dc"; font.pixelSize: 13 }
 
-                        Text { textFormat: Text.PlainText; text: "Space / C"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
-                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest"); color: "#d4d4dc"; font.pixelSize: 13 }
+                        Text { textFormat: Text.PlainText; text: "M / Y / N"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Open Main Quest Arcs & Director (M), Accept offer (Y), Dismiss offer (N)"); color: "#d4d4dc"; font.pixelSize: 13 }
+
+                        Text { textFormat: Text.PlainText; text: "Space / C / B"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Complete selected quest (Space/C) or Bank partial XP from tracked time (B)"); color: "#d4d4dc"; font.pixelSize: 13 }
 
                         Text { textFormat: Text.PlainText; text: "Shift+R"; color: theme.accent; font.bold: true; font.pixelSize: 13 }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: qsTr("Toggle today as a Rest Day (preserves 7-day Rhythm)"); color: "#d4d4dc"; font.pixelSize: 13 }
@@ -1690,7 +2159,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: qsTr("Format: Title @category !difficulty ~time ^deadline #skill\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d, ^2026-11-20")
+                        text: qsTr("Format: Title @category !difficulty ~time ^deadline #skill &arc\n• @academics (INT/FOCUS), @work (MASTERY/CREATIVITY), @health (VITALITY/STRENGTH), @personal (DISCIPLINE/CREATIVITY), @selfgrowth (WISDOM/FOCUS)\n• !easy (15 XP), !med (35 XP), !hard (75 XP), !epic (150 XP)\n• ~15m, ~30m, ~45m, ~1h, ~90m  •  ^today, ^tomorrow, ^fri, ^3d  •  &arc-name links to a Main Quest")
                         color: "#b4b4c0"
                         font.pixelSize: 12
                     }

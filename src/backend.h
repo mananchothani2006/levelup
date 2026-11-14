@@ -16,6 +16,7 @@ struct ParsedTask {
     int estimatedMinutes = 30;
     QString deadline; // YYYY-MM-DD or empty
     QStringList skills;
+    QString questArc; // optional Main Quest arc name from &arc syntax
 };
 
 struct Modifiers {
@@ -61,6 +62,14 @@ class Backend : public QObject {
     Q_PROPERTY(QString dhyanaFormattedTime READ dhyanaFormattedTime NOTIFY dhyanaChanged)
     Q_PROPERTY(QVariantList recentSessions READ recentSessions NOTIFY stateChanged)
 
+    // Phase 2: Quests, System Director, and Gunas
+    Q_PROPERTY(QVariantList questArcs READ questArcs NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList directorOffers READ directorOffers NOTIFY stateChanged)
+    Q_PROPERTY(QString gunaState READ gunaState NOTIFY stateChanged)
+    Q_PROPERTY(QString gunaSummary READ gunaSummary NOTIFY stateChanged)
+    Q_PROPERTY(int dailyDoneCount READ dailyDoneCount NOTIFY stateChanged)
+    Q_PROPERTY(QString questStripSummary READ questStripSummary NOTIFY stateChanged)
+
 public:
     explicit Backend(const QString &dbPath = {}, QObject *parent = nullptr);
     ~Backend() override;
@@ -95,12 +104,23 @@ public:
     QString dhyanaFormattedTime() const;
     QVariantList recentSessions() const { return m_recentSessions; }
 
+    // Phase 2 getters
+    QVariantList questArcs() const { return m_questArcs; }
+    QVariantList directorOffers() const { return m_directorOffers; }
+    QString gunaState() const { return m_gunaState; }
+    QString gunaSummary() const { return m_gunaSummary; }
+    int dailyDoneCount() const { return m_dailyDoneCount; }
+    QString questStripSummary() const { return m_questStripSummary; }
+
     Q_INVOKABLE bool addTask(const QString &rawSpec);
+    Q_INVOKABLE bool logCompletedTask(const QString &rawSpec);
     Q_INVOKABLE bool needsFocusPrompt(int taskId) const;
     Q_INVOKABLE bool needsFocusPromptForSelected() const;
     Q_INVOKABLE bool completeTask(int taskId);
     Q_INVOKABLE bool completeTaskWithFocus(int taskId, const QString &sourceMode, double value = 0.0);
     Q_INVOKABLE bool completeSelectedTask();
+    Q_INVOKABLE bool claimPartialCredit(int taskId);
+    Q_INVOKABLE bool claimSelectedPartialCredit();
     Q_INVOKABLE bool deleteTask(int taskId);
     Q_INVOKABLE bool deleteSelectedTask();
     Q_INVOKABLE bool undoLastEvent();
@@ -115,10 +135,23 @@ public:
     Q_INVOKABLE bool startScreenSession(const QString &mode, int targetMinutes = 0, int taskId = -1);
     Q_INVOKABLE bool togglePauseSession();
     Q_INVOKABLE bool stopSession(int assignTaskId = -1, int overrideSecs = -1);
+    Q_INVOKABLE bool trimSession(int sessionId, int newMinutes);
+
+    // Phase 2: Quest Arc & Director actions
+    Q_INVOKABLE int addQuestArc(const QString &title, const QString &questType = "main", int xpReward = 100);
+    Q_INVOKABLE bool assignTaskToQuestArc(int taskId, int questId);
+    Q_INVOKABLE bool deleteQuestArc(int questId);
+    Q_INVOKABLE bool acceptDirectorOffer(int index = 0);
+    Q_INVOKABLE bool dismissDirectorOffer(int index = 0);
 
     // Suggested time queries
     Q_INVOKABLE int suggestedMinutesFor(int categoryId, const QString &difficulty) const;
     Q_INVOKABLE QString suggestionHintForInput(const QString &rawInput) const;
+
+    // Git hook helpers (opt-in only)
+    static bool installGitHook(const QString &repoPath, QString *messageOut = nullptr);
+    static bool removeGitHook(const QString &repoPath, QString *messageOut = nullptr);
+    static bool isGitHookInstalled(const QString &repoPath);
 
     static ParsedTask parseTaskString(const QString &rawInput, const QDate &referenceDate = QDate::currentDate());
     static QString parseDeadlineToken(const QString &token, const QDate &referenceDate = QDate::currentDate());
@@ -145,6 +178,8 @@ private:
     bool initDatabase();
     bool runMigrations();
     void refreshDhyanaState();
+    void refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods);
+    int ensureQuestArcByName(const QString &arcName);
     int computeSessionElapsedSecs(int sessionId, qint64 startedAt, qint64 endedAtOrNow) const;
     void setStatusMessage(const QString &msg);
     void setErrorMessage(const QString &msg);
@@ -160,6 +195,13 @@ private:
     QVariantList m_tasks;
     QVariantList m_skills;
     QVariantList m_recentSessions;
+    QVariantList m_questArcs;
+    QVariantList m_directorOffers;
+    QString m_gunaState = "Sattva";
+    QString m_gunaSummary;
+    int m_dailyDoneCount = 0;
+    bool m_sattvaBonusActive = false;
+    QString m_questStripSummary;
     int m_rhythmDays = 0;
     bool m_todayIsRest = false;
     bool m_comebackActive = false;

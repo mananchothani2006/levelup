@@ -3,6 +3,8 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +13,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTime>
 #include <QVector>
 #include <algorithm>
 #include <cmath>
@@ -190,12 +193,39 @@ bool Backend::runMigrations() {
         {"tracked_secs", "INTEGER DEFAULT 0"},
         {"effective_secs", "INTEGER"},
         {"waste_pct", "REAL"},
-        {"effective_source", "TEXT"}
+        {"effective_source", "TEXT"},
+        {"quest_id", "INTEGER REFERENCES quests(id) ON DELETE SET NULL"},
+        {"source", "TEXT DEFAULT 'user'"},
+        {"director_reason", "TEXT"},
+        {"partial_xp_awarded", "INTEGER DEFAULT 0"}
     };
     for (const auto &col : newTaskCols) {
         if (!taskColumns.contains(col.first)) {
             if (!q.exec(QString("ALTER TABLE tasks ADD COLUMN %1 %2").arg(col.first, col.second))) {
                 setErrorMessage(tr("Migration error on tasks.%1: %2").arg(col.first, q.lastError().text()));
+                return false;
+            }
+        }
+    }
+
+    // Phase 2: columns on quests
+    QSet<QString> questColumns;
+    if (q.exec("PRAGMA table_info(quests)")) {
+        while (q.next()) {
+            questColumns.insert(q.value(1).toString());
+        }
+    }
+    const QList<QPair<QString, QString>> newQuestCols = {
+        {"source", "TEXT DEFAULT 'user'"},
+        {"focus_attribute", "TEXT"},
+        {"expires_at", "INTEGER"},
+        {"offered_at", "INTEGER"},
+        {"dismissed_at", "INTEGER"}
+    };
+    for (const auto &col : newQuestCols) {
+        if (!questColumns.contains(col.first)) {
+            if (!q.exec(QString("ALTER TABLE quests ADD COLUMN %1 %2").arg(col.first, col.second))) {
+                setErrorMessage(tr("Migration error on quests.%1: %2").arg(col.first, q.lastError().text()));
                 return false;
             }
         }
@@ -224,7 +254,20 @@ bool Backend::runMigrations() {
         return false;
     }
 
-    q.exec("PRAGMA user_version = 3;");
+    if (!q.exec("CREATE TABLE IF NOT EXISTS director_log ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  offered_at INTEGER NOT NULL,"
+                "  reason TEXT NOT NULL,"
+                "  quest_id INTEGER REFERENCES quests(id) ON DELETE SET NULL,"
+                "  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,"
+                "  title TEXT,"
+                "  outcome TEXT CHECK(outcome IN ('offered','accepted','dismissed','expired','completed')) NOT NULL DEFAULT 'offered'"
+                ");")) {
+        setErrorMessage(tr("Migration error on director_log: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    q.exec("PRAGMA user_version = 4;");
     return true;
 }
 
@@ -545,6 +588,12 @@ ParsedTask Backend::parseTaskString(const QString &rawInput, const QDate &refere
             const QString skill = token.mid(1).trimmed().toLower();
             if (!skill.isEmpty() && !result.skills.contains(skill))
                 result.skills.append(skill);
+        } else if (token.startsWith('&') && token.size() > 1) {
+            QString arc = token.mid(1).trimmed();
+            arc.replace('-', ' ').replace('_', ' ');
+            arc = arc.simplified();
+            if (!arc.isEmpty())
+                result.questArc = arc;
         } else {
             titleWords.append(token);
         }
@@ -647,10 +696,17 @@ void Backend::refresh() {
     }
 
     int rhythmCount = 0;
+    int activeDaysInWindow = 0;
+    int restDaysInWindow = 0;
     for (int i = 0; i < 7; ++i) {
         const QString dStr = today.addDays(-i).toString(Qt::ISODate);
-        if (keptDays.contains(dStr))
+        if (keptDays.contains(dStr)) {
             ++rhythmCount;
+            if (dayKinds.value(dStr) == "rest")
+                ++restDaysInWindow;
+            else
+                ++activeDaysInWindow;
+        }
     }
     m_rhythmDays = rhythmCount;
     m_todayIsRest = (dayKinds.value(today.toString(Qt::ISODate)) == "rest");
@@ -661,6 +717,7 @@ void Backend::refresh() {
         if (q.next())
             completedToday = q.value(0).toInt();
     }
+    m_dailyDoneCount = completedToday;
     const bool prev1Idle = !keptDays.contains(today.addDays(-1).toString(Qt::ISODate));
     const bool prev2Idle = !keptDays.contains(today.addDays(-2).toString(Qt::ISODate));
     bool hasAnyPriorHistory = false;
@@ -672,10 +729,29 @@ void Backend::refresh() {
     }
     m_comebackActive = (hasAnyPriorHistory && prev1Idle && prev2Idle && completedToday < 3);
 
+    // Phase 2: Gunas state (Tamas, Rajas, Sattva)
+    m_sattvaBonusActive = false;
+    if (completedToday >= mods.fatigueThreshold || (activeDaysInWindow >= 6 && restDaysInWindow == 0)) {
+        m_gunaState = QStringLiteral("Rajas");
+        m_gunaSummary = tr("Rajas (Overdrive) • Take a Rest Day [Shift+R] or 1 deep block");
+    } else if (m_rhythmDays < 2 || m_comebackActive) {
+        m_gunaState = QStringLiteral("Tamas");
+        m_gunaSummary = tr("Tamas (Inertia) • Start with a 15m !easy activation quest");
+    } else {
+        m_gunaState = QStringLiteral("Sattva");
+        m_sattvaBonusActive = (m_rhythmDays >= 3 && restDaysInWindow >= 1);
+        m_gunaSummary = m_sattvaBonusActive
+            ? tr("Sattva (Balanced Flow • +5% Clarity XP)")
+            : tr("Sattva (Balanced Flow)");
+    }
+
     // Fetch active tasks sorted by urgency (deadline first, then difficulty/priority, then newest)
     m_tasks.clear();
-    if (q.exec("SELECT t.id, t.title, c.name, t.difficulty, t.estimated_minutes, COALESCE(t.deadline, ''), COALESCE(t.tracked_secs, 0) "
+    if (q.exec("SELECT t.id, t.title, c.name, t.difficulty, t.estimated_minutes, COALESCE(t.deadline, ''), "
+               "COALESCE(t.tracked_secs, 0), COALESCE(t.quest_id, -1), COALESCE(q.title, ''), "
+               "COALESCE(t.source, 'user'), COALESCE(t.director_reason, ''), COALESCE(t.partial_xp_awarded, 0) "
                "FROM tasks t JOIN categories c ON t.category_id = c.id "
+               "LEFT JOIN quests q ON t.quest_id = q.id "
                "WHERE t.status = 'active' "
                "ORDER BY CASE WHEN t.deadline IS NULL OR t.deadline = '' THEN 1 ELSE 0 END ASC, "
                "t.deadline ASC, "
@@ -689,6 +765,11 @@ void Backend::refresh() {
             const int mins = q.value(4).toInt();
             const QString deadlineIso = q.value(5).toString();
             const int storedTrackedSecs = q.value(6).toInt();
+            const int questId = q.value(7).toInt();
+            const QString questTitle = q.value(8).toString();
+            const QString source = q.value(9).toString();
+            const QString directorReason = q.value(10).toString();
+            const int partialXpAwarded = q.value(11).toInt();
             const bool isTiming = (m_dhyanaSessionId > 0 && m_dhyanaTaskId == taskId);
             const int totalTrackedSecs = storedTrackedSecs + (isTiming ? m_dhyanaElapsedSecs : 0);
 
@@ -714,9 +795,9 @@ void Backend::refresh() {
                 if (due.isValid()) {
                     const qint64 daysLeft = today.daysTo(due);
                     if (daysLeft > 0)
-                        previewXp = static_cast<int>( std::round(previewXp * (1.0 + mods.earlyBonusPct / 100.0)) );
+                        previewXp = static_cast<int>(std::round(previewXp * (1.0 + mods.earlyBonusPct / 100.0)));
                     else if (daysLeft == 0)
-                        previewXp = static_cast<int>( std::round(previewXp * (1.0 + mods.onTimeBonusPct / 100.0)) );
+                        previewXp = static_cast<int>(std::round(previewXp * (1.0 + mods.onTimeBonusPct / 100.0)));
                 }
             }
             if (m_comebackActive) {
@@ -724,6 +805,19 @@ void Backend::refresh() {
             }
             if (hasNovelSkill) {
                 previewXp = static_cast<int>(std::round(previewXp * (1.0 + mods.noveltyBonusPct / 100.0)));
+            }
+            if (m_sattvaBonusActive) {
+                previewXp = static_cast<int>(std::round(previewXp * 1.05));
+            }
+            if (partialXpAwarded > 0) {
+                previewXp = std::max(5, previewXp - partialXpAwarded);
+            }
+
+            int unbankedPartialXp = 0;
+            if (totalTrackedSecs >= 60) {
+                const int trackedMins = std::max(1, static_cast<int>(std::round(totalTrackedSecs / 60.0)));
+                const int fullTrackedXp = calculateTaskXp(difficulty, trackedMins, completedToday, mods);
+                unbankedPartialXp = std::max(0, fullTrackedXp - partialXpAwarded);
             }
 
             QString trackedLabel;
@@ -747,6 +841,12 @@ void Backend::refresh() {
             item["isTiming"] = isTiming;
             item["xpReward"] = previewXp;
             item["skills"] = taskSkills.join(' ');
+            item["questId"] = questId;
+            item["questTitle"] = questTitle;
+            item["source"] = source;
+            item["directorReason"] = directorReason;
+            item["partialXpAwarded"] = partialXpAwarded;
+            item["unbankedPartialXp"] = unbankedPartialXp;
             m_tasks.append(item);
         }
     }
@@ -763,25 +863,30 @@ void Backend::refresh() {
     }
 
     m_recentSessions.clear();
-    if (q.exec("SELECT s.id, COALESCE(t.title, 'Unassigned Dhyana'), s.mode, s.started_at, COALESCE(s.ended_at, 0) "
+    if (q.exec("SELECT s.id, COALESCE(s.task_id, -1), COALESCE(t.title, 'Unassigned Dhyana'), s.mode, s.started_at, COALESCE(s.ended_at, 0) "
                "FROM dhyana_sessions s LEFT JOIN tasks t ON s.task_id = t.id "
                "WHERE s.ended_at IS NOT NULL ORDER BY s.id DESC LIMIT 6")) {
         while (q.next()) {
             const int sid = q.value(0).toInt();
-            const QString sTitle = q.value(1).toString();
-            const QString sMode = q.value(2).toString();
-            const qint64 sStart = q.value(3).toLongLong();
-            const qint64 sEnd = q.value(4).toLongLong();
+            const int sTaskId = q.value(1).toInt();
+            const QString sTitle = q.value(2).toString();
+            const QString sMode = q.value(3).toString();
+            const qint64 sStart = q.value(4).toLongLong();
+            const qint64 sEnd = q.value(5).toLongLong();
             const int activeSecs = computeSessionElapsedSecs(sid, sStart, sEnd);
             QVariantMap sItem;
             sItem["id"] = sid;
+            sItem["taskId"] = sTaskId;
             sItem["taskTitle"] = sTitle;
             sItem["mode"] = sMode.toUpper();
             sItem["activeSecs"] = activeSecs;
+            sItem["activeMinutes"] = std::max(1, (activeSecs + 30) / 60);
             sItem["durationLabel"] = formatDurationClock(activeSecs);
             m_recentSessions.append(sItem);
         }
     }
+
+    refreshQuestArcsAndDirector(attrMap, mods);
 
     if (m_tasks.isEmpty()) {
         m_selectedIndex = -1;
@@ -791,6 +896,428 @@ void Backend::refresh() {
 
     emit stateChanged();
     emit selectedIndexChanged();
+}
+
+void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    m_questArcs.clear();
+    QSqlQuery qq(db);
+    if (qq.exec("SELECT id, title, quest_type, xp_reward, COALESCE(source, 'user'), COALESCE(focus_attribute, '') "
+                "FROM quests WHERE status = 'active' "
+                "ORDER BY CASE quest_type WHEN 'main' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END ASC, id DESC")) {
+        while (qq.next()) {
+            const int qid = qq.value(0).toInt();
+            const QString qTitle = qq.value(1).toString();
+            const QString qType = qq.value(2).toString();
+            const int qReward = qq.value(3).toInt();
+            const QString qSource = qq.value(4).toString();
+            const QString qAttr = qq.value(5).toString();
+
+            int totalTasks = 0;
+            int completedTasks = 0;
+            int activeTasks = 0;
+            int totalEstMins = 0;
+            int remainingMins = 0;
+
+            QSqlQuery tq(db);
+            tq.prepare("SELECT status, category_id, difficulty, estimated_minutes, COALESCE(tracked_secs, 0), COALESCE(effective_secs, 0) "
+                       "FROM tasks WHERE quest_id = ? ORDER BY id ASC");
+            tq.addBindValue(qid);
+            if (tq.exec()) {
+                while (tq.next()) {
+                    ++totalTasks;
+                    const QString st = tq.value(0).toString();
+                    const int catId = tq.value(1).toInt();
+                    const QString diff = tq.value(2).toString();
+                    const int estMins = std::max(1, tq.value(3).toInt());
+                    const int trackedSecs = tq.value(4).toInt();
+                    const int effSecs = tq.value(5).toInt();
+
+                    const int sugMins = suggestedMinutesFor(catId, diff);
+                    const int linkedEst = (sugMins > 0) ? sugMins : estMins;
+                    if (st == "completed") {
+                        ++completedTasks;
+                        const int actualMins = (effSecs >= 60)
+                            ? std::max(1, (effSecs + 30) / 60)
+                            : linkedEst;
+                        totalEstMins += actualMins;
+                    } else {
+                        ++activeTasks;
+                        totalEstMins += linkedEst;
+                        const int alreadyMins = trackedSecs / 60;
+                        remainingMins += std::max(1, linkedEst - alreadyMins);
+                    }
+                }
+            }
+
+            const int progressPct = (totalTasks > 0) ? ((completedTasks * 100) / totalTasks) : 0;
+            QVariantMap arc;
+            arc["id"] = qid;
+            arc["title"] = qTitle;
+            arc["questType"] = qType.toUpper();
+            arc["xpReward"] = qReward;
+            arc["source"] = qSource;
+            arc["focusAttribute"] = qAttr;
+            arc["totalTasks"] = totalTasks;
+            arc["completedTasks"] = completedTasks;
+            arc["activeTasks"] = activeTasks;
+            arc["progressPct"] = progressPct;
+            arc["totalEstimatedMinutes"] = totalEstMins;
+            arc["remainingMinutes"] = remainingMins;
+            m_questArcs.append(arc);
+        }
+    }
+
+    // Build deterministic System Director offers
+    m_directorOffers.clear();
+    const QDate today = QDate::currentDate();
+    const qint64 startOfTodaySecs = QDateTime(today, QTime(0, 0)).toSecsSinceEpoch();
+
+    QSet<QString> handledToday;
+    QSqlQuery lq(db);
+    lq.prepare("SELECT reason, COALESCE(title, '') FROM director_log "
+               "WHERE outcome IN ('accepted', 'dismissed') AND offered_at >= ?");
+    lq.addBindValue(startOfTodaySecs);
+    if (lq.exec()) {
+        while (lq.next()) {
+            handledToday.insert(lq.value(0).toString() + ":" + lq.value(1).toString().toLower());
+        }
+    }
+
+    QSet<QString> activeTitlesLower;
+    for (const QVariant &tv : m_tasks) {
+        activeTitlesLower.insert(tv.toMap().value("title").toString().toLower());
+    }
+
+    auto maybeAddOffer = [&](const QString &reason, const QString &reasonLabel, const QString &title,
+                             const QString &spec, const QString &focusAttr, const QString &difficulty, int mins) {
+        if (m_directorOffers.size() >= 3)
+            return;
+        const QString key = reason + ":" + title.toLower();
+        if (handledToday.contains(key) || activeTitlesLower.contains(title.toLower()))
+            return;
+        QVariantMap offer;
+        offer["reason"] = reason;
+        offer["reasonLabel"] = reasonLabel;
+        offer["title"] = title;
+        offer["spec"] = spec;
+        offer["focusAttribute"] = focusAttr;
+        offer["difficulty"] = difficulty;
+        offer["estimatedMinutes"] = mins;
+        m_directorOffers.append(offer);
+    };
+
+    // 1. Comeback / Tamas activation offer
+    if (m_comebackActive || m_gunaState == "Tamas") {
+        const QString reason = m_comebackActive ? QStringLiteral("comeback") : QStringLiteral("activation");
+        const QString label = m_comebackActive
+            ? tr("Comeback momentum (×%1 XP on first 3 quests)").arg(QString::number(mods.comebackMultiplier, 'f', 2))
+            : tr("Tamas inertia breaker (15m activation)");
+        const QString title = QStringLiteral("Momentum Spark: 15m focused warmup");
+        const QString spec = QStringLiteral("Momentum Spark: 15m focused warmup @personal !easy ~15m ^today");
+        maybeAddOffer(reason, label, title, spec, QStringLiteral("DISCIPLINE"), QStringLiteral("EASY"), 15);
+    }
+
+    // 2. Attribute balance nudge (lowest attribute in attrMap)
+    const QStringList attrOrder = {"INT", "MASTERY", "VITALITY", "DISCIPLINE", "WISDOM", "CREATIVITY", "FOCUS", "STRENGTH"};
+    QString lowestAttr = QStringLiteral("INT");
+    int lowestVal = attrMap.value(lowestAttr, 0);
+    int highestVal = lowestVal;
+    for (const QString &a : attrOrder) {
+        const int v = attrMap.value(a, 0);
+        if (v < lowestVal) {
+            lowestVal = v;
+            lowestAttr = a;
+        }
+        if (v > highestVal) {
+            highestVal = v;
+        }
+    }
+    QString attrTitle = QStringLiteral("Deep Study Sprint: Concept Review");
+    QString attrCat = QStringLiteral("@academics");
+    if (lowestAttr == "MASTERY") {
+        attrTitle = QStringLiteral("Core Craft: Deliberate Practice Block");
+        attrCat = QStringLiteral("@work");
+    } else if (lowestAttr == "VITALITY") {
+        attrTitle = QStringLiteral("Vitality Reset: Mobility & Conditioning");
+        attrCat = QStringLiteral("@health");
+    } else if (lowestAttr == "DISCIPLINE") {
+        attrTitle = QStringLiteral("System Order: Clear Top Backlog Item");
+        attrCat = QStringLiteral("@personal");
+    } else if (lowestAttr == "WISDOM") {
+        attrTitle = QStringLiteral("Reflective Synthesis & Notes Review");
+        attrCat = QStringLiteral("@self-growth");
+    } else if (lowestAttr == "CREATIVITY") {
+        attrTitle = QStringLiteral("Creative Prototype & Design Sketch");
+        attrCat = QStringLiteral("@work");
+    } else if (lowestAttr == "FOCUS") {
+        attrTitle = QStringLiteral("Unbroken Dhyana Focus Block");
+        attrCat = QStringLiteral("@academics");
+    } else if (lowestAttr == "STRENGTH") {
+        attrTitle = QStringLiteral("Strength & Conditioning Session");
+        attrCat = QStringLiteral("@health");
+    }
+    const QString attrReasonLabel = (highestVal > lowestVal)
+        ? tr("Neglected %1 (%2 vs max %3) — balance your build").arg(lowestAttr).arg(lowestVal).arg(highestVal)
+        : tr("Build foundation in %1 (%2)").arg(lowestAttr).arg(lowestVal);
+    maybeAddOffer(
+        QStringLiteral("attr_gap"),
+        attrReasonLabel,
+        attrTitle,
+        QString("%1 %2 !med ~20m ^today").arg(attrTitle, attrCat),
+        lowestAttr,
+        QStringLiteral("MED"),
+        20);
+
+    // 3. Stalled skill reminder (skill with 0 active tasks)
+    QSqlQuery ssq(db);
+    if (ssq.exec("SELECT s.name, s.level FROM skills s "
+                 "WHERE NOT EXISTS (SELECT 1 FROM task_skills ts JOIN tasks t ON ts.task_id = t.id "
+                 "                  WHERE ts.skill_id = s.id AND t.status = 'active') "
+                 "ORDER BY s.xp ASC, s.id ASC LIMIT 1") && ssq.next()) {
+        const QString skillName = ssq.value(0).toString();
+        const int skillLevel = ssq.value(1).toInt();
+        const QString skillTitle = QString("Sharpen #%1 fundamentals").arg(skillName);
+        const QString skillSpec = QString("Sharpen %1 fundamentals @work !med ~25m ^today #%1").arg(skillName);
+        maybeAddOffer(
+            QStringLiteral("stalled_skill"),
+            tr("Skill #%1 (Lv.%2) has no active quests").arg(skillName).arg(skillLevel),
+            skillTitle,
+            skillSpec,
+            QStringLiteral("MASTERY"),
+            QStringLiteral("MED"),
+            25);
+    }
+
+    // 4. Approaching deadline with 0 tracked time
+    if (m_directorOffers.size() < 3) {
+        QSqlQuery dlq(db);
+        if (dlq.exec("SELECT title, deadline FROM tasks "
+                     "WHERE status = 'active' AND deadline IS NOT NULL AND deadline != '' "
+                     "AND COALESCE(tracked_secs, 0) = 0 ORDER BY deadline ASC LIMIT 1") && dlq.next()) {
+            const QString dueTitle = dlq.value(0).toString();
+            const QString dueIso = dlq.value(1).toString();
+            const QDate dueDate = QDate::fromString(dueIso.left(10), Qt::ISODate);
+            if (dueDate.isValid() && today.daysTo(dueDate) <= 2) {
+                const QString sprintTitle = QString("First 20m sprint on %1").arg(dueTitle);
+                const QString sprintSpec = QString("First 20m sprint on %1 @work !easy ~20m ^today").arg(dueTitle);
+                maybeAddOffer(
+                    QStringLiteral("deadline"),
+                    tr("Deadline %1 has 0m logged").arg(formatDeadlineLabel(dueIso, today)),
+                    sprintTitle,
+                    sprintSpec,
+                    QStringLiteral("FOCUS"),
+                    QStringLiteral("EASY"),
+                    20);
+            }
+        }
+    }
+
+    // 5. Rajas recovery offer if overdrive
+    if (m_directorOffers.size() < 3 && m_gunaState == "Rajas") {
+        const QString recTitle = QStringLiteral("Mindful decompression & system review");
+        const QString recSpec = QStringLiteral("Mindful decompression & system review @self-growth !easy ~15m ^today");
+        maybeAddOffer(
+            QStringLiteral("recovery"),
+            tr("Rajas overdrive detected — prevent burnout"),
+            recTitle,
+            recSpec,
+            QStringLiteral("WISDOM"),
+            QStringLiteral("EASY"),
+            15);
+    }
+
+    // Build single-row Quest & Director strip summary
+    QStringList stripParts;
+    stripParts.append(tr("Today %1/3").arg(m_dailyDoneCount));
+    if (!m_questArcs.isEmpty()) {
+        const QVariantMap topArc = m_questArcs.first().toMap();
+        const int tot = topArc.value("totalTasks").toInt();
+        if (tot > 0) {
+            stripParts.append(tr("Main: %1 %2% (%3/%4 · ~%5m left)")
+                .arg(topArc.value("title").toString())
+                .arg(topArc.value("progressPct").toInt())
+                .arg(topArc.value("completedTasks").toInt())
+                .arg(tot)
+                .arg(topArc.value("remainingMinutes").toInt()));
+        } else {
+            stripParts.append(tr("Main: %1 (0 tasks)").arg(topArc.value("title").toString()));
+        }
+    } else {
+        stripParts.append(tr("Main: None (tag &arc)"));
+    }
+    stripParts.append(m_sattvaBonusActive ? QStringLiteral("Sattva +5%") : m_gunaState);
+    if (!m_directorOffers.isEmpty()) {
+        const QVariantMap topOffer = m_directorOffers.first().toMap();
+        stripParts.append(tr("Director: %1").arg(topOffer.value("title").toString()));
+    }
+    m_questStripSummary = stripParts.join(QStringLiteral(" · "));
+}
+
+int Backend::ensureQuestArcByName(const QString &arcName) {
+    const QString clean = arcName.trimmed();
+    if (clean.isEmpty())
+        return -1;
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return -1;
+
+    QSqlQuery q(db);
+    q.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' LIMIT 1");
+    q.addBindValue(clean);
+    if (q.exec() && q.next())
+        return q.value(0).toInt();
+
+    QSqlQuery iq(db);
+    iq.prepare("INSERT INTO quests (title, quest_type, status, xp_reward, source) VALUES (?, 'main', 'active', 100, 'user')");
+    iq.addBindValue(clean);
+    if (!iq.exec())
+        return -1;
+    return iq.lastInsertId().toInt();
+}
+
+int Backend::addQuestArc(const QString &title, const QString &questType, int xpReward) {
+    const QString clean = title.trimmed();
+    if (clean.isEmpty())
+        return -1;
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return -1;
+
+    QSqlQuery existing(db);
+    existing.prepare("SELECT id FROM quests WHERE lower(title) = lower(?) AND status = 'active' LIMIT 1");
+    existing.addBindValue(clean);
+    if (existing.exec() && existing.next()) {
+        const int id = existing.value(0).toInt();
+        refresh();
+        setStatusMessage(tr("Quest arc \"%1\" is already active (#%2)").arg(clean).arg(id));
+        return id;
+    }
+
+    QString qType = questType.trimmed().toLower();
+    if (qType != "main" && qType != "daily" && qType != "side")
+        qType = QStringLiteral("main");
+
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO quests (title, quest_type, status, xp_reward, source) VALUES (?, ?, 'active', ?, 'user')");
+    q.addBindValue(clean);
+    q.addBindValue(qType);
+    q.addBindValue(std::max(0, xpReward));
+    if (!q.exec()) {
+        setErrorMessage(tr("Could not create quest arc: %1").arg(q.lastError().text()));
+        return -1;
+    }
+    const int id = q.lastInsertId().toInt();
+    refresh();
+    setStatusMessage(tr("Created %1 quest arc #%2: %3 (+%4 XP bonus)").arg(qType.toUpper()).arg(id).arg(clean).arg(std::max(0, xpReward)));
+    return id;
+}
+
+bool Backend::assignTaskToQuestArc(int taskId, int questId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || taskId <= 0)
+        return false;
+
+    QSqlQuery q(db);
+    q.prepare("UPDATE tasks SET quest_id = ? WHERE id = ?");
+    q.addBindValue(questId > 0 ? QVariant(questId) : QVariant(QMetaType(QMetaType::Int)));
+    q.addBindValue(taskId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    refresh();
+    setStatusMessage(questId > 0
+        ? tr("Assigned quest #%1 to arc #%2").arg(taskId).arg(questId)
+        : tr("Unassigned quest #%1 from arc").arg(taskId));
+    return true;
+}
+
+bool Backend::deleteQuestArc(int questId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || questId <= 0)
+        return false;
+
+    QSqlQuery q(db);
+    q.prepare("DELETE FROM quests WHERE id = ?");
+    q.addBindValue(questId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    refresh();
+    setStatusMessage(tr("Deleted quest arc #%1").arg(questId));
+    return true;
+}
+
+bool Backend::acceptDirectorOffer(int index) {
+    if (index < 0 || index >= m_directorOffers.size())
+        return false;
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    const QVariantMap offer = m_directorOffers.at(index).toMap();
+    const QString reason = offer.value("reason").toString();
+    const QString title = offer.value("title").toString();
+    const QString spec = offer.value("spec").toString();
+
+    if (!addTask(spec))
+        return false;
+
+    int newTaskId = -1;
+    QSqlQuery fq(db);
+    if (fq.exec("SELECT id FROM tasks ORDER BY id DESC LIMIT 1") && fq.next())
+        newTaskId = fq.value(0).toInt();
+
+    if (newTaskId > 0) {
+        QSqlQuery uq(db);
+        uq.prepare("UPDATE tasks SET source = 'director', director_reason = ? WHERE id = ?");
+        uq.addBindValue(reason);
+        uq.addBindValue(newTaskId);
+        uq.exec();
+    }
+
+    QSqlQuery lq(db);
+    lq.prepare("INSERT INTO director_log (offered_at, reason, task_id, title, outcome) VALUES (?, ?, ?, ?, 'accepted')");
+    lq.addBindValue(QDateTime::currentSecsSinceEpoch());
+    lq.addBindValue(reason);
+    lq.addBindValue(newTaskId > 0 ? QVariant(newTaskId) : QVariant(QMetaType(QMetaType::Int)));
+    lq.addBindValue(title);
+    lq.exec();
+
+    refresh();
+    setStatusMessage(tr("Accepted System Director quest: \"%1\"").arg(title));
+    return true;
+}
+
+bool Backend::dismissDirectorOffer(int index) {
+    if (index < 0 || index >= m_directorOffers.size())
+        return false;
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    const QVariantMap offer = m_directorOffers.at(index).toMap();
+    const QString reason = offer.value("reason").toString();
+    const QString title = offer.value("title").toString();
+
+    QSqlQuery lq(db);
+    lq.prepare("INSERT INTO director_log (offered_at, reason, title, outcome) VALUES (?, ?, ?, 'dismissed')");
+    lq.addBindValue(QDateTime::currentSecsSinceEpoch());
+    lq.addBindValue(reason);
+    lq.addBindValue(title);
+    if (!lq.exec())
+        return false;
+
+    refresh();
+    setStatusMessage(tr("Dismissed System Director offer: \"%1\"").arg(title));
+    return true;
 }
 
 bool Backend::addTask(const QString &rawSpec) {
@@ -807,15 +1334,18 @@ bool Backend::addTask(const QString &rawSpec) {
     else if (parsed.difficulty == "hard") priority = 3;
     else if (parsed.difficulty == "med") priority = 2;
 
+    const int questId = parsed.questArc.isEmpty() ? -1 : ensureQuestArcByName(parsed.questArc);
+
     QSqlQuery q(db);
-    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline) "
-              "VALUES (?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline, quest_id) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(parsed.title);
     q.addBindValue(parsed.categoryId);
     q.addBindValue(parsed.difficulty);
     q.addBindValue(parsed.estimatedMinutes);
     q.addBindValue(priority);
     q.addBindValue(parsed.deadline.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(parsed.deadline));
+    q.addBindValue(questId > 0 ? QVariant(questId) : QVariant(QMetaType(QMetaType::Int)));
     if (!q.exec()) {
         setErrorMessage(tr("Could not add task: %1").arg(q.lastError().text()));
         return false;
@@ -847,7 +1377,11 @@ bool Backend::addTask(const QString &rawSpec) {
             break;
         }
     }
-    if (!parsed.deadline.isEmpty()) {
+    if (!parsed.questArc.isEmpty() && !parsed.deadline.isEmpty()) {
+        setStatusMessage(tr("Added quest #%1: %2 [%3 • Due %4]").arg(taskId).arg(parsed.title, parsed.questArc, formatDeadlineLabel(parsed.deadline)));
+    } else if (!parsed.questArc.isEmpty()) {
+        setStatusMessage(tr("Added quest #%1: %2 (Arc: %3)").arg(taskId).arg(parsed.title, parsed.questArc));
+    } else if (!parsed.deadline.isEmpty()) {
         setStatusMessage(tr("Added quest #%1: %2 (Due %3)").arg(taskId).arg(parsed.title).arg(formatDeadlineLabel(parsed.deadline)));
     } else {
         setStatusMessage(tr("Added quest #%1: %2").arg(taskId).arg(parsed.title));
@@ -1033,6 +1567,184 @@ bool Backend::stopSession(int assignTaskId, int overrideSecs) {
     return true;
 }
 
+bool Backend::trimSession(int sessionId, int newMinutes) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || sessionId <= 0 || newMinutes <= 0)
+        return false;
+
+    QSqlQuery q(db);
+    q.prepare("SELECT COALESCE(task_id, -1), started_at, COALESCE(ended_at, 0) FROM dhyana_sessions WHERE id = ? AND ended_at IS NOT NULL");
+    q.addBindValue(sessionId);
+    if (!q.exec() || !q.next())
+        return false;
+
+    const int taskId = q.value(0).toInt();
+    const qint64 startedAt = q.value(1).toLongLong();
+    const qint64 endedAt = q.value(2).toLongLong();
+    const int oldSecs = computeSessionElapsedSecs(sessionId, startedAt, endedAt);
+    const int newSecs = std::max(60, newMinutes * 60);
+    const int deltaSecs = newSecs - oldSecs;
+
+    db.transaction();
+    QSqlQuery delPauses(db);
+    delPauses.prepare("DELETE FROM dhyana_pauses WHERE session_id = ?");
+    delPauses.addBindValue(sessionId);
+    delPauses.exec();
+
+    QSqlQuery uq(db);
+    uq.prepare("UPDATE dhyana_sessions SET ended_at = ? WHERE id = ?");
+    uq.addBindValue(startedAt + newSecs);
+    uq.addBindValue(sessionId);
+    uq.exec();
+
+    if (taskId > 0 && deltaSecs != 0) {
+        QSqlQuery tq(db);
+        tq.prepare("UPDATE tasks SET tracked_secs = MAX(0, COALESCE(tracked_secs, 0) + ?) WHERE id = ?");
+        tq.addBindValue(deltaSecs);
+        tq.addBindValue(taskId);
+        tq.exec();
+    }
+    db.commit();
+
+    refresh();
+    setStatusMessage(tr("Trimmed session #%1 to %2m").arg(sessionId).arg(newMinutes));
+    return true;
+}
+
+bool Backend::claimSelectedPartialCredit() {
+    if (m_selectedIndex < 0 || m_selectedIndex >= m_tasks.size())
+        return false;
+    const int taskId = m_tasks.at(m_selectedIndex).toMap().value("id").toInt();
+    return claimPartialCredit(taskId);
+}
+
+bool Backend::claimPartialCredit(int taskId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || taskId <= 0)
+        return false;
+
+    refreshDhyanaState();
+    if (m_dhyanaSessionId > 0 && m_dhyanaTaskId == taskId) {
+        stopSession(taskId);
+    }
+
+    QSqlQuery q(db);
+    q.prepare("SELECT title, difficulty, status, COALESCE(tracked_secs, 0), COALESCE(partial_xp_awarded, 0) FROM tasks WHERE id = ?");
+    q.addBindValue(taskId);
+    if (!q.exec() || !q.next())
+        return false;
+
+    const QString title = q.value(0).toString();
+    const QString difficulty = q.value(1).toString();
+    const QString status = q.value(2).toString();
+    const int trackedSecs = q.value(3).toInt();
+    const int alreadyBanked = q.value(4).toInt();
+    if (status == "completed" || trackedSecs < 60) {
+        setStatusMessage(tr("Log at least 1m of Dhyana on \"%1\" before banking partial XP").arg(title));
+        return false;
+    }
+
+    QMap<QString, int> attrMap;
+    if (q.exec("SELECT attribute_name, value FROM player_attributes")) {
+        while (q.next())
+            attrMap.insert(q.value(0).toString(), q.value(1).toInt());
+    }
+    const Modifiers mods = computeModifiers(attrMap);
+
+    int dailyCompleted = 0;
+    if (q.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND date(completed_at) = date('now')")) {
+        if (q.next())
+            dailyCompleted = q.value(0).toInt();
+    }
+
+    const int trackedMins = std::max(1, static_cast<int>(std::round(trackedSecs / 60.0)));
+    const int fullTrackedXp = calculateTaskXp(difficulty, trackedMins, dailyCompleted, mods);
+    const int deltaXp = std::max(0, fullTrackedXp - alreadyBanked);
+    if (deltaXp <= 0) {
+        setStatusMessage(tr("Partial XP for %1m on \"%2\" is already banked").arg(trackedMins).arg(title));
+        return false;
+    }
+
+    if (!q.exec("SELECT total_xp, level FROM player WHERE id = 1") || !q.next())
+        return false;
+
+    int newXp = q.value(0).toInt() + deltaXp;
+    int currentLvl = q.value(1).toInt();
+    int xpNeeded = calculateXpRequired(currentLvl);
+    while (newXp >= xpNeeded) {
+        newXp -= xpNeeded;
+        currentLvl += 1;
+        xpNeeded = calculateXpRequired(currentLvl);
+    }
+    const QString newRank = rankForLevel(currentLvl);
+
+    db.transaction();
+    QSqlQuery uq(db);
+    uq.prepare("UPDATE player SET total_xp = ?, level = ?, rank = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1");
+    uq.addBindValue(newXp);
+    uq.addBindValue(currentLvl);
+    uq.addBindValue(newRank);
+    uq.exec();
+
+    QSqlQuery tq(db);
+    tq.prepare("UPDATE tasks SET partial_xp_awarded = COALESCE(partial_xp_awarded, 0) + ? WHERE id = ?");
+    tq.addBindValue(deltaXp);
+    tq.addBindValue(taskId);
+    tq.exec();
+
+    QSqlQuery dq(db);
+    dq.prepare("INSERT INTO day_state (day, kind) VALUES (?, 'active') ON CONFLICT(day) DO UPDATE SET kind = 'active'");
+    dq.addBindValue(QDate::currentDate().toString(Qt::ISODate));
+    dq.exec();
+
+    QJsonObject modsObj;
+    modsObj["partial_credit"] = true;
+    modsObj["tracked_secs"] = trackedSecs;
+    modsObj["partial_xp_delta"] = deltaXp;
+
+    QSqlQuery eq(db);
+    eq.prepare("INSERT INTO xp_events (task_id, event_type, xp_amount, attribute_gains, modifiers_json) "
+               "VALUES (?, 'task_complete', ?, '{}', ?)");
+    eq.addBindValue(taskId);
+    eq.addBindValue(deltaXp);
+    eq.addBindValue(QString::fromUtf8(QJsonDocument(modsObj).toJson(QJsonDocument::Compact)));
+    eq.exec();
+
+    db.commit();
+    refresh();
+    setStatusMessage(tr("Banked +%1 partial XP from %2m on \"%3\"").arg(deltaXp).arg(trackedMins).arg(title));
+    return true;
+}
+
+bool Backend::logCompletedTask(const QString &rawSpec) {
+    if (!addTask(rawSpec))
+        return false;
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    QSqlQuery fq(db);
+    if (!fq.exec("SELECT id, title, estimated_minutes FROM tasks ORDER BY id DESC LIMIT 1") || !fq.next())
+        return false;
+
+    const int taskId = fq.value(0).toInt();
+    const QString title = fq.value(1).toString();
+    const int estMins = std::max(1, fq.value(2).toInt());
+
+    QSqlQuery uq(db);
+    uq.prepare("UPDATE tasks SET tracked_secs = ? WHERE id = ?");
+    uq.addBindValue(estMins * 60);
+    uq.addBindValue(taskId);
+    uq.exec();
+
+    if (!completeTask(taskId))
+        return false;
+
+    setStatusMessage(tr("Logged completed quest #%1: \"%2\" (%3m)").arg(taskId).arg(title).arg(estMins));
+    return true;
+}
+
 bool Backend::needsFocusPrompt(int taskId) const {
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     if (!db.isOpen() || taskId <= 0)
@@ -1084,7 +1796,9 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
     }
 
     QSqlQuery q(db);
-    q.prepare("SELECT t.title, t.difficulty, t.estimated_minutes, t.status, c.name, COALESCE(t.deadline, ''), COALESCE(t.tracked_secs, 0) "
+    q.prepare("SELECT t.title, t.difficulty, t.estimated_minutes, t.status, c.name, COALESCE(t.deadline, ''), "
+              "COALESCE(t.tracked_secs, 0), COALESCE(t.quest_id, -1), COALESCE(t.source, 'user'), "
+              "COALESCE(t.director_reason, ''), COALESCE(t.partial_xp_awarded, 0) "
               "FROM tasks t JOIN categories c ON t.category_id = c.id WHERE t.id = ?");
     q.addBindValue(taskId);
     if (!q.exec() || !q.next())
@@ -1097,6 +1811,10 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
     const QString categoryName = q.value(4).toString();
     const QString deadlineIso = q.value(5).toString();
     const int trackedSecs = q.value(6).toInt();
+    const int questId = q.value(7).toInt();
+    const QString taskSource = q.value(8).toString();
+    const QString directorReason = q.value(9).toString();
+    const int partialXpAwarded = q.value(10).toInt();
     if (status == "completed")
         return false;
 
@@ -1193,6 +1911,19 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
         appliedMods["novelty_bonus_pct"] = mods.noveltyBonusPct;
     }
 
+    // Sattva clarity bonus (+5%) when in balanced flow with at least 1 rest day
+    if (m_sattvaBonusActive) {
+        xpGained = static_cast<int>(std::round(xpGained * 1.05));
+        appliedMods["sattva_bonus_pct"] = 5;
+        bonusTag += tr(" • Sattva +5%");
+    }
+
+    // Deduct any partial XP already banked on this quest so XP is never double-counted
+    if (partialXpAwarded > 0) {
+        xpGained = std::max(5, xpGained - partialXpAwarded);
+        appliedMods["partial_xp_deducted"] = partialXpAwarded;
+    }
+
     const QMap<QString, int> attrGains = calculateAttributeGains(categoryName, difficulty, rewardMinutes);
 
     if (!q.exec("SELECT total_xp, level FROM player WHERE id = 1") || !q.next())
@@ -1210,7 +1941,7 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
         xpNeeded = calculateXpRequired(currentLvl);
     }
 
-    const QString newRank = rankForLevel(currentLvl);
+    QString newRank = rankForLevel(currentLvl);
 
     db.transaction();
     QSqlQuery uq(db);
@@ -1231,6 +1962,7 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
     }
 
     // Award XP to linked skills using MASTERY-scaled skillXpPerLevel
+    const int fullSkillXp = xpGained + partialXpAwarded;
     QSqlQuery sq(db);
     sq.prepare("SELECT skill_id FROM task_skills WHERE task_id = ?");
     sq.addBindValue(taskId);
@@ -1239,8 +1971,8 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
             const int skillId = sq.value(0).toInt();
             QSqlQuery suq(db);
             suq.prepare("UPDATE skills SET xp = xp + ?, level = 1 + ((xp + ?) / ?) WHERE id = ?");
-            suq.addBindValue(xpGained);
-            suq.addBindValue(xpGained);
+            suq.addBindValue(fullSkillXp);
+            suq.addBindValue(fullSkillXp);
             suq.addBindValue(mods.skillXpPerLevel);
             suq.addBindValue(skillId);
             suq.exec();
@@ -1267,13 +1999,74 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
         gainsObj.insert(it.key(), it.value());
     }
     QSqlQuery eq(db);
-    eq.prepare("INSERT INTO xp_events (task_id, event_type, xp_amount, attribute_gains, modifiers_json) "
-               "VALUES (?, 'task_complete', ?, ?, ?)");
+    eq.prepare("INSERT INTO xp_events (task_id, quest_id, event_type, xp_amount, attribute_gains, modifiers_json) "
+               "VALUES (?, ?, 'task_complete', ?, ?, ?)");
     eq.addBindValue(taskId);
+    eq.addBindValue(questId > 0 ? QVariant(questId) : QVariant(QMetaType(QMetaType::Int)));
     eq.addBindValue(xpGained);
     eq.addBindValue(QString::fromUtf8(QJsonDocument(gainsObj).toJson(QJsonDocument::Compact)));
     eq.addBindValue(QString::fromUtf8(QJsonDocument(appliedMods).toJson(QJsonDocument::Compact)));
     eq.exec();
+
+    // If this task came from the System Director, record completion in director_log
+    if (taskSource == "director") {
+        QSqlQuery dlq(db);
+        dlq.prepare("INSERT INTO director_log (offered_at, reason, task_id, title, outcome) VALUES (?, ?, ?, ?, 'completed')");
+        dlq.addBindValue(QDateTime::currentSecsSinceEpoch());
+        dlq.addBindValue(directorReason.isEmpty() ? QStringLiteral("director") : directorReason);
+        dlq.addBindValue(taskId);
+        dlq.addBindValue(title);
+        dlq.exec();
+    }
+
+    // If this task belongs to an active Main Quest arc and all tasks in that arc are now completed, complete the arc!
+    if (questId > 0) {
+        QSqlQuery arcQ(db);
+        arcQ.prepare("SELECT title, xp_reward, status FROM quests WHERE id = ?");
+        arcQ.addBindValue(questId);
+        if (arcQ.exec() && arcQ.next() && arcQ.value(2).toString() == "active") {
+            const QString arcTitle = arcQ.value(0).toString();
+            const int arcReward = std::max(0, arcQ.value(1).toInt());
+
+            QSqlQuery remQ(db);
+            remQ.prepare("SELECT COUNT(*) FROM tasks WHERE quest_id = ? AND status = 'active'");
+            remQ.addBindValue(questId);
+            const int activeRemaining = (remQ.exec() && remQ.next()) ? remQ.value(0).toInt() : 1;
+
+            if (activeRemaining == 0) {
+                QSqlQuery compArc(db);
+                compArc.prepare("UPDATE quests SET status = 'completed', completed_at = CURRENT_TIMESTAMP WHERE id = ?");
+                compArc.addBindValue(questId);
+                compArc.exec();
+
+                if (arcReward > 0) {
+                    newXp += arcReward;
+                    while (newXp >= xpNeeded) {
+                        newXp -= xpNeeded;
+                        currentLvl += 1;
+                        leveledUp = true;
+                        xpNeeded = calculateXpRequired(currentLvl);
+                    }
+                    newRank = rankForLevel(currentLvl);
+
+                    QSqlQuery puq(db);
+                    puq.prepare("UPDATE player SET total_xp = ?, level = ?, rank = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1");
+                    puq.addBindValue(newXp);
+                    puq.addBindValue(currentLvl);
+                    puq.addBindValue(newRank);
+                    puq.exec();
+
+                    QSqlQuery qeq(db);
+                    qeq.prepare("INSERT INTO xp_events (quest_id, event_type, xp_amount, attribute_gains, modifiers_json) "
+                                "VALUES (?, 'quest_complete', ?, '{}', '{\"arc_complete\":true}')");
+                    qeq.addBindValue(questId);
+                    qeq.addBindValue(arcReward);
+                    qeq.exec();
+                }
+                bonusTag += tr(" • Arc \"%1\" Complete (+%2 XP)!").arg(arcTitle).arg(arcReward);
+            }
+        }
+    }
 
     db.commit();
     refresh();
@@ -1352,16 +2145,19 @@ bool Backend::undoLastEvent() {
         return false;
 
     QSqlQuery q(db);
-    if (!q.exec("SELECT id, task_id, event_type, xp_amount, attribute_gains FROM xp_events ORDER BY id DESC LIMIT 1") || !q.next()) {
+    if (!q.exec("SELECT id, task_id, quest_id, event_type, xp_amount, attribute_gains, COALESCE(modifiers_json, '{}') "
+                "FROM xp_events ORDER BY id DESC LIMIT 1") || !q.next()) {
         setStatusMessage(tr("Nothing to undo"));
         return false;
     }
 
     const int eventId = q.value(0).toInt();
     const QVariant taskIdVar = q.value(1);
-    const QString eventType = q.value(2).toString();
-    const int xpAmount = q.value(3).toInt();
-    const QJsonObject gainsObj = QJsonDocument::fromJson(q.value(4).toString().toUtf8()).object();
+    const QVariant questIdVar = q.value(2);
+    const QString eventType = q.value(3).toString();
+    const int xpAmount = q.value(4).toInt();
+    const QJsonObject gainsObj = QJsonDocument::fromJson(q.value(5).toString().toUtf8()).object();
+    const QJsonObject modsObj = QJsonDocument::fromJson(q.value(6).toString().toUtf8()).object();
 
     if (eventType == "undo") {
         setStatusMessage(tr("Nothing to undo"));
@@ -1405,34 +2201,60 @@ bool Backend::undoLastEvent() {
     const Modifiers mods = computeModifiers(updatedAttrs);
 
     QString undoneTaskDate = QDate::currentDate().toString(Qt::ISODate);
-    if (!taskIdVar.isNull()) {
+    if (eventType == "quest_complete" && !questIdVar.isNull()) {
+        QSqlQuery qq(db);
+        qq.prepare("UPDATE quests SET status = 'active', completed_at = NULL WHERE id = ?");
+        qq.addBindValue(questIdVar.toInt());
+        qq.exec();
+    } else if (!taskIdVar.isNull()) {
         const int taskId = taskIdVar.toInt();
-        QSqlQuery dtq(db);
-        dtq.prepare("SELECT date(completed_at) FROM tasks WHERE id = ? AND completed_at IS NOT NULL");
-        dtq.addBindValue(taskId);
-        if (dtq.exec() && dtq.next() && !dtq.value(0).toString().isEmpty()) {
-            undoneTaskDate = dtq.value(0).toString();
-        }
+        if (modsObj.value("partial_credit").toBool(false)) {
+            QSqlQuery pq(db);
+            pq.prepare("UPDATE tasks SET partial_xp_awarded = MAX(0, COALESCE(partial_xp_awarded, 0) - ?) WHERE id = ?");
+            pq.addBindValue(xpAmount);
+            pq.addBindValue(taskId);
+            pq.exec();
+        } else {
+            QSqlQuery dtq(db);
+            dtq.prepare("SELECT date(completed_at), COALESCE(quest_id, -1), COALESCE(partial_xp_awarded, 0) FROM tasks WHERE id = ?");
+            dtq.addBindValue(taskId);
+            int taskQuestId = -1;
+            int priorPartial = 0;
+            if (dtq.exec() && dtq.next()) {
+                if (!dtq.value(0).toString().isEmpty())
+                    undoneTaskDate = dtq.value(0).toString();
+                taskQuestId = dtq.value(1).toInt();
+                priorPartial = dtq.value(2).toInt();
+            }
 
-        QSqlQuery tq(db);
-        tq.prepare("UPDATE tasks SET status = 'active', completed_at = NULL, "
-                   "effective_secs = NULL, waste_pct = NULL, effective_source = NULL WHERE id = ?");
-        tq.addBindValue(taskId);
-        tq.exec();
+            QSqlQuery tq(db);
+            tq.prepare("UPDATE tasks SET status = 'active', completed_at = NULL, "
+                       "effective_secs = NULL, waste_pct = NULL, effective_source = NULL WHERE id = ?");
+            tq.addBindValue(taskId);
+            tq.exec();
 
-        QSqlQuery sq(db);
-        sq.prepare("SELECT skill_id FROM task_skills WHERE task_id = ?");
-        sq.addBindValue(taskId);
-        if (sq.exec()) {
-            while (sq.next()) {
-                const int skillId = sq.value(0).toInt();
-                QSqlQuery suq(db);
-                suq.prepare("UPDATE skills SET xp = MAX(0, xp - ?), level = 1 + (MAX(0, xp - ?) / ?) WHERE id = ?");
-                suq.addBindValue(xpAmount);
-                suq.addBindValue(xpAmount);
-                suq.addBindValue(mods.skillXpPerLevel);
-                suq.addBindValue(skillId);
-                suq.exec();
+            if (taskQuestId > 0) {
+                QSqlQuery rq(db);
+                rq.prepare("UPDATE quests SET status = 'active', completed_at = NULL WHERE id = ?");
+                rq.addBindValue(taskQuestId);
+                rq.exec();
+            }
+
+            const int skillRevert = xpAmount + priorPartial;
+            QSqlQuery sq(db);
+            sq.prepare("SELECT skill_id FROM task_skills WHERE task_id = ?");
+            sq.addBindValue(taskId);
+            if (sq.exec()) {
+                while (sq.next()) {
+                    const int skillId = sq.value(0).toInt();
+                    QSqlQuery suq(db);
+                    suq.prepare("UPDATE skills SET xp = MAX(0, xp - ?), level = 1 + (MAX(0, xp - ?) / ?) WHERE id = ?");
+                    suq.addBindValue(skillRevert);
+                    suq.addBindValue(skillRevert);
+                    suq.addBindValue(mods.skillXpPerLevel);
+                    suq.addBindValue(skillId);
+                    suq.exec();
+                }
             }
         }
     }
@@ -1571,14 +2393,158 @@ QVariantMap Backend::statusJson() const {
     out["required_xp"] = m_requiredXp;
     out["percentage"] = m_xpPercentage;
     out["active_tasks"] = m_tasks.size();
+    out["daily_done"] = m_dailyDoneCount;
     out["rhythm_days"] = m_rhythmDays;
     out["today_is_rest"] = m_todayIsRest;
     out["comeback_active"] = m_comebackActive;
+    out["guna_state"] = m_gunaState;
+    out["sattva_bonus"] = m_sattvaBonusActive;
+    out["quest_arcs"] = m_questArcs.size();
+    out["director_offers"] = m_directorOffers.size();
     out["dhyana_active"] = dhyanaActive();
     out["dhyana_paused"] = m_dhyanaPaused;
     out["dhyana_task_title"] = m_dhyanaTaskTitle;
     out["dhyana_time"] = dhyanaFormattedTime();
     return out;
+}
+
+static QString gitHookFilePath(const QString &repoPath) {
+    const QDir dir(repoPath.trimmed().isEmpty() ? QDir::currentPath() : repoPath.trimmed());
+    const QString gitDir = dir.filePath(QStringLiteral(".git"));
+    if (!QFileInfo::exists(gitDir))
+        return {};
+    return QDir(gitDir).filePath(QStringLiteral("hooks/post-commit"));
+}
+
+static const char *kHookStartMarker = "# --- BEGIN LEVELUP HOOK ---";
+static const char *kHookEndMarker = "# --- END LEVELUP HOOK ---";
+
+bool Backend::isGitHookInstalled(const QString &repoPath) {
+    const QString hookPath = gitHookFilePath(repoPath);
+    if (hookPath.isEmpty() || !QFile::exists(hookPath))
+        return false;
+    QFile f(hookPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    const QString contents = QString::fromUtf8(f.readAll());
+    return contents.contains(QLatin1String(kHookStartMarker));
+}
+
+bool Backend::installGitHook(const QString &repoPath, QString *messageOut) {
+    const QString hookPath = gitHookFilePath(repoPath);
+    if (hookPath.isEmpty()) {
+        if (messageOut)
+            *messageOut = QStringLiteral("Not a git repository (no .git directory found)");
+        return false;
+    }
+
+    QFileInfo info(hookPath);
+    QDir hooksDir = info.dir();
+    if (!hooksDir.exists() && !hooksDir.mkpath(QStringLiteral("."))) {
+        if (messageOut)
+            *messageOut = QStringLiteral("Could not create .git/hooks directory");
+        return false;
+    }
+
+    QString existing;
+    if (QFile::exists(hookPath)) {
+        QFile rf(hookPath);
+        if (rf.open(QIODevice::ReadOnly | QIODevice::Text))
+            existing = QString::fromUtf8(rf.readAll());
+    }
+
+    if (existing.contains(QLatin1String(kHookStartMarker))) {
+        if (messageOut)
+            *messageOut = QString("LevelUp git post-commit hook already installed at %1").arg(hookPath);
+        return true;
+    }
+
+    const QString block = QStringLiteral(
+        "%1\n"
+        "if command -v levelup >/dev/null 2>&1; then\n"
+        "    COMMIT_MSG=\"$(git log -1 --pretty=%s 2>/dev/null)\"\n"
+        "    if [ -n \"$COMMIT_MSG\" ]; then\n"
+        "        levelup log \"Commit: $COMMIT_MSG @work !easy ~15m #git\" >/dev/null 2>&1 || true\n"
+        "    fi\n"
+        "fi\n"
+        "%2\n")
+        .arg(QLatin1String(kHookStartMarker), QLatin1String(kHookEndMarker));
+
+    QString updated;
+    if (existing.trimmed().isEmpty()) {
+        updated = QStringLiteral("#!/usr/bin/env bash\n") + block;
+    } else {
+        updated = existing;
+        if (!updated.endsWith('\n'))
+            updated.append('\n');
+        updated.append(block);
+    }
+
+    QFile wf(hookPath);
+    if (!wf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        if (messageOut)
+            *messageOut = QString("Could not write git hook: %1").arg(hookPath);
+        return false;
+    }
+    wf.write(updated.toUtf8());
+    wf.close();
+    QFile::setPermissions(hookPath,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+        QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+        QFileDevice::ReadOther | QFileDevice::ExeOther);
+
+    if (messageOut)
+        *messageOut = QString("Installed LevelUp git post-commit hook at %1").arg(hookPath);
+    return true;
+}
+
+bool Backend::removeGitHook(const QString &repoPath, QString *messageOut) {
+    const QString hookPath = gitHookFilePath(repoPath);
+    if (hookPath.isEmpty() || !QFile::exists(hookPath)) {
+        if (messageOut)
+            *messageOut = QStringLiteral("No LevelUp git hook installed");
+        return true;
+    }
+
+    QFile rf(hookPath);
+    if (!rf.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    const QString existing = QString::fromUtf8(rf.readAll());
+    rf.close();
+
+    const int startIdx = existing.indexOf(QLatin1String(kHookStartMarker));
+    if (startIdx < 0) {
+        if (messageOut)
+            *messageOut = QStringLiteral("No LevelUp git hook installed");
+        return true;
+    }
+
+    const int endIdx = existing.indexOf(QLatin1String(kHookEndMarker), startIdx);
+    QString updated;
+    if (endIdx >= 0) {
+        int afterEnd = endIdx + static_cast<int>(qstrlen(kHookEndMarker));
+        if (afterEnd < existing.size() && existing.at(afterEnd) == '\n')
+            ++afterEnd;
+        updated = existing.left(startIdx) + existing.mid(afterEnd);
+    } else {
+        updated = existing.left(startIdx);
+    }
+
+    QString stripped = updated;
+    stripped.remove(QRegularExpression("^#![^\\n]*\\n?"));
+    if (stripped.trimmed().isEmpty()) {
+        QFile::remove(hookPath);
+    } else {
+        QFile wf(hookPath);
+        if (!wf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+            return false;
+        wf.write(updated.toUtf8());
+        wf.close();
+    }
+
+    if (messageOut)
+        *messageOut = QString("Removed LevelUp git post-commit hook from %1").arg(hookPath);
+    return true;
 }
 
 QVariantMap Backend::simulateReplay() const {

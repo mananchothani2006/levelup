@@ -846,7 +846,7 @@ ApplicationWindow {
 
                         Button {
                             focusPolicy: Qt.NoFocus
-                            text: qsTr("Arcs & Director")
+                            text: qsTr("Arcs / Director")
                             onClicked: win.questsVisible = !win.questsVisible
                         }
 
@@ -992,6 +992,7 @@ ApplicationWindow {
 
                             Text {
                                 Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
                                 text: backend.questStripSummary
@@ -1006,20 +1007,62 @@ ApplicationWindow {
                                 }
                             }
 
-                            Button {
+                            Rectangle {
                                 visible: backend.directorOffers.length > 0
-                                focusPolicy: Qt.NoFocus
-                                flat: true
-                                text: qsTr("[Y] Accept")
-                                onClicked: backend.acceptDirectorOffer(0)
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.preferredHeight: 24
+                                Layout.preferredWidth: stripAcceptText.implicitWidth + 18
+                                color: stripAcceptArea.containsMouse ? theme.accent : "#22222c"
+                                radius: Math.min(4, theme.radius)
+                                border.color: theme.accent
+                                border.width: 1
+
+                                Text {
+                                    id: stripAcceptText
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: qsTr("[Y] Accept")
+                                    color: stripAcceptArea.containsMouse ? theme.accentForeground : theme.accent
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+
+                                MouseArea {
+                                    id: stripAcceptArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.acceptDirectorOffer(0)
+                                }
                             }
 
-                            Button {
+                            Rectangle {
                                 visible: backend.directorOffers.length > 0
-                                focusPolicy: Qt.NoFocus
-                                flat: true
-                                text: qsTr("[N] Dismiss")
-                                onClicked: backend.dismissDirectorOffer(0)
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.preferredHeight: 24
+                                Layout.preferredWidth: stripDismissText.implicitWidth + 18
+                                color: stripDismissArea.containsMouse ? "#282834" : "#1c1c24"
+                                radius: Math.min(4, theme.radius)
+                                border.color: stripDismissArea.containsMouse ? "#4a4a5a" : "#2c2c38"
+                                border.width: 1
+
+                                Text {
+                                    id: stripDismissText
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: qsTr("[N] Dismiss")
+                                    color: stripDismissArea.containsMouse ? "#f4f4f6" : "#b4b4c0"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+
+                                MouseArea {
+                                    id: stripDismissArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.dismissDirectorOffer(0)
+                                }
                             }
                         }
                     }
@@ -1590,19 +1633,60 @@ ApplicationWindow {
                                         font.bold: true
                                     }
 
-                                    Button {
-                                        focusPolicy: Qt.NoFocus
-                                        flat: true
-                                        text: "-5m"
-                                        enabled: (modelData.activeMinutes || 1) > 5
-                                        onClicked: backend.trimSession(modelData.id, Math.max(1, (modelData.activeMinutes || 6) - 5))
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.preferredHeight: 24
+                                        Layout.preferredWidth: 38
+                                        color: trimDownArea.containsMouse && trimDownArea.enabled ? "#282834" : "#16161c"
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: trimDownArea.enabled ? "#2c2c38" : "#1e1e26"
+                                        border.width: 1
+                                        opacity: trimDownArea.enabled ? 1.0 : 0.4
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: "-5m"
+                                            color: "#d4d4dc"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            id: trimDownArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            enabled: (modelData.activeMinutes || 1) > 5
+                                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            onClicked: backend.trimSession(modelData.id, Math.max(1, (modelData.activeMinutes || 6) - 5))
+                                        }
                                     }
 
-                                    Button {
-                                        focusPolicy: Qt.NoFocus
-                                        flat: true
-                                        text: "+5m"
-                                        onClicked: backend.trimSession(modelData.id, (modelData.activeMinutes || 1) + 5)
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.preferredHeight: 24
+                                        Layout.preferredWidth: 38
+                                        color: trimUpArea.containsMouse ? "#282834" : "#16161c"
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: "#2c2c38"
+                                        border.width: 1
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: "+5m"
+                                            color: "#d4d4dc"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            id: trimUpArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.trimSession(modelData.id, (modelData.activeMinutes || 1) + 5)
+                                        }
                                     }
                                 }
                             }
@@ -1794,18 +1878,60 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    Button {
-                                        focusPolicy: Qt.NoFocus
-                                        highlighted: index === 0
-                                        text: qsTr("Accept")
-                                        onClicked: backend.acceptDirectorOffer(index)
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.preferredHeight: 28
+                                        Layout.preferredWidth: overlayAcceptText.implicitWidth + 20
+                                        color: overlayAcceptArea.containsMouse ? theme.accent : (index === 0 ? "#242430" : "#1c1c24")
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: theme.accent
+                                        border.width: 1
+
+                                        Text {
+                                            id: overlayAcceptText
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Accept")
+                                            color: overlayAcceptArea.containsMouse ? theme.accentForeground : theme.accent
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            id: overlayAcceptArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.acceptDirectorOffer(index)
+                                        }
                                     }
 
-                                    Button {
-                                        focusPolicy: Qt.NoFocus
-                                        flat: true
-                                        text: qsTr("Dismiss")
-                                        onClicked: backend.dismissDirectorOffer(index)
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.preferredHeight: 28
+                                        Layout.preferredWidth: overlayDismissText.implicitWidth + 20
+                                        color: overlayDismissArea.containsMouse ? "#282834" : "#16161c"
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: "#2c2c38"
+                                        border.width: 1
+
+                                        Text {
+                                            id: overlayDismissText
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Dismiss")
+                                            color: overlayDismissArea.containsMouse ? "#f4f4f6" : "#b4b4c0"
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            id: overlayDismissArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.dismissDirectorOffer(index)
+                                        }
                                     }
                                 }
                             }

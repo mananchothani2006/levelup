@@ -80,6 +80,36 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap weeklyReview READ weeklyReview NOTIFY stateChanged)
     Q_PROPERTY(QString capacityHint READ capacityHint NOTIFY stateChanged)
 
+    // Dhyana Audio Sanctum: Dual Cliamp + Blanket Integration
+    Q_PROPERTY(QString activeAudioApp READ activeAudioApp WRITE setActiveAudioApp NOTIFY audioChanged)
+    Q_PROPERTY(bool syncAudioWithDhyana READ syncAudioWithDhyana WRITE setSyncAudioWithDhyana NOTIFY audioChanged)
+    Q_PROPERTY(QString audioSummaryLabel READ audioSummaryLabel NOTIFY audioChanged)
+    Q_PROPERTY(bool cliampInstalled READ cliampInstalled NOTIFY audioChanged)
+    Q_PROPERTY(bool cliampRunning READ cliampRunning NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampState READ cliampState NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampTitle READ cliampTitle NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampArtist READ cliampArtist NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampAlbum READ cliampAlbum NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampPlaylist READ cliampPlaylist NOTIFY audioChanged)
+    Q_PROPERTY(int cliampTrackIndex READ cliampTrackIndex NOTIFY audioChanged)
+    Q_PROPERTY(int cliampTrackTotal READ cliampTrackTotal NOTIFY audioChanged)
+    Q_PROPERTY(int cliampPositionSecs READ cliampPositionSecs NOTIFY audioChanged)
+    Q_PROPERTY(int cliampDurationSecs READ cliampDurationSecs NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampFormattedProgress READ cliampFormattedProgress NOTIFY audioChanged)
+    Q_PROPERTY(int cliampVolumeDb READ cliampVolumeDb NOTIFY audioChanged)
+    Q_PROPERTY(bool cliampShuffle READ cliampShuffle NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampRepeat READ cliampRepeat NOTIFY audioChanged)
+    Q_PROPERTY(QString selectedCliampPlaylist READ selectedCliampPlaylist WRITE setSelectedCliampPlaylist NOTIFY audioChanged)
+    Q_PROPERTY(QVariantList cliampPlaylists READ cliampPlaylists NOTIFY audioChanged)
+    Q_PROPERTY(QVariantList cliampTracks READ cliampTracks NOTIFY audioChanged)
+    Q_PROPERTY(bool blanketInstalled READ blanketInstalled NOTIFY audioChanged)
+    Q_PROPERTY(bool blanketPlaying READ blanketPlaying NOTIFY audioChanged)
+    Q_PROPERTY(int blanketMasterVolume READ blanketMasterVolume NOTIFY audioChanged)
+    Q_PROPERTY(int blanketActiveSoundCount READ blanketActiveSoundCount NOTIFY audioChanged)
+    Q_PROPERTY(QString blanketActivePreset READ blanketActivePreset NOTIFY audioChanged)
+    Q_PROPERTY(QVariantList blanketPresets READ blanketPresets NOTIFY audioChanged)
+    Q_PROPERTY(QVariantList blanketSounds READ blanketSounds NOTIFY audioChanged)
+
 public:
     explicit Backend(const QString &dbPath = {}, QObject *parent = nullptr);
     ~Backend() override;
@@ -132,6 +162,39 @@ public:
     QVariantMap weeklyReview() const { return m_weeklyReview; }
     QString capacityHint() const { return m_capacityHint; }
 
+    // Dhyana Audio Sanctum getters
+    QString activeAudioApp() const { return m_activeAudioApp; }
+    void setActiveAudioApp(const QString &app);
+    bool syncAudioWithDhyana() const { return m_syncAudioWithDhyana; }
+    void setSyncAudioWithDhyana(bool sync);
+    QString audioSummaryLabel() const;
+    bool cliampInstalled() const { return m_cliampInstalled; }
+    bool cliampRunning() const { return m_cliampRunning; }
+    QString cliampState() const { return m_cliampState; }
+    QString cliampTitle() const { return m_cliampTitle; }
+    QString cliampArtist() const { return m_cliampArtist; }
+    QString cliampAlbum() const { return m_cliampAlbum; }
+    QString cliampPlaylist() const { return m_cliampPlaylist; }
+    int cliampTrackIndex() const { return m_cliampTrackIndex; }
+    int cliampTrackTotal() const { return m_cliampTrackTotal; }
+    int cliampPositionSecs() const { return m_cliampPositionSecs; }
+    int cliampDurationSecs() const { return m_cliampDurationSecs; }
+    QString cliampFormattedProgress() const;
+    int cliampVolumeDb() const { return m_cliampVolumeDb; }
+    bool cliampShuffle() const { return m_cliampShuffle; }
+    QString cliampRepeat() const { return m_cliampRepeat; }
+    QString selectedCliampPlaylist() const { return m_selectedCliampPlaylist; }
+    void setSelectedCliampPlaylist(const QString &playlistName);
+    QVariantList cliampPlaylists() const { return m_cliampPlaylists; }
+    QVariantList cliampTracks() const { return m_cliampTracks; }
+    bool blanketInstalled() const { return m_blanketInstalled; }
+    bool blanketPlaying() const { return m_blanketPlaying; }
+    int blanketMasterVolume() const { return m_blanketMasterVolume; }
+    int blanketActiveSoundCount() const;
+    QString blanketActivePreset() const { return m_blanketActivePreset; }
+    QVariantList blanketPresets() const { return m_blanketPresets; }
+    QVariantList blanketSounds() const { return m_blanketSounds; }
+
     Q_INVOKABLE bool addTask(const QString &rawSpec);
     Q_INVOKABLE bool logCompletedTask(const QString &rawSpec);
     Q_INVOKABLE bool needsFocusPrompt(int taskId) const;
@@ -170,6 +233,28 @@ public:
     Q_INVOKABLE bool submitWeeklyReflection(const QString &reflection);
     Q_INVOKABLE QString exportMarkdownJournal(const QString &targetPath = QString());
 
+    // Dhyana Audio Sanctum: Cliamp + Blanket controls
+    Q_INVOKABLE bool startCliampDaemon(const QString &provider = QString());
+    Q_INVOKABLE bool stopCliampDaemon();
+    Q_INVOKABLE bool cliampTogglePlay();
+    Q_INVOKABLE bool cliampNext();
+    Q_INVOKABLE bool cliampPrev();
+    Q_INVOKABLE bool cliampStop();
+    Q_INVOKABLE bool cliampSetVolume(int db);
+    Q_INVOKABLE bool cliampToggleShuffle();
+    Q_INVOKABLE bool cliampCycleRepeat();
+    Q_INVOKABLE bool cliampLoadPlaylist(const QString &playlistName);
+    Q_INVOKABLE bool cliampPlayTrack(const QString &pathOrUri, const QString &titleHint = QString(), const QString &artistHint = QString());
+    Q_INVOKABLE void refreshAudioState();
+
+    Q_INVOKABLE bool blanketTogglePlay();
+    Q_INVOKABLE bool blanketSetMasterVolume(int volumePct);
+    Q_INVOKABLE bool blanketSetSoundVolume(const QString &soundId, int volumePct);
+    Q_INVOKABLE bool blanketToggleSound(const QString &soundId);
+    Q_INVOKABLE bool blanketApplyPreset(const QString &presetId);
+    Q_INVOKABLE bool blanketResetAll();
+    Q_INVOKABLE bool launchBlanketApp();
+
     // Suggested time queries
     Q_INVOKABLE int suggestedMinutesFor(int categoryId, const QString &difficulty) const;
     Q_INVOKABLE QString suggestionHintForInput(const QString &rawInput) const;
@@ -199,10 +284,22 @@ signals:
     void statusMessageChanged();
     void errorMessageChanged();
     void dhyanaChanged();
+    void audioChanged();
 
 private:
     bool initDatabase();
     bool runMigrations();
+    void initAudioSanctum();
+    void pollCliampSocketState();
+    bool sendCliampOperation(const QString &operation, const QVariantMap &params = QVariantMap());
+    void reloadCliampPlaylistsAndTracks();
+    void rebuildBlanketSoundModels();
+    void syncBlanketAudioEngine();
+    void saveBlanketStateToGSettings();
+    void loadBlanketStateFromGSettings();
+    QString ensureBlanketSoundExtracted(const QString &soundId) const;
+    QString cliampConfigDir() const;
+    QString cliampSocketPath() const;
     void refreshDhyanaState();
     void refreshPhase3State(const QMap<QString, int> &attrMap, const Modifiers &mods);
     void refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods);
@@ -256,4 +353,38 @@ private:
     qint64 m_dhyanaStartedAt = 0;
     bool m_dhyanaPaused = false;
     int m_dhyanaElapsedSecs = 0;
+
+    // Dhyana Audio Sanctum state (Cliamp + Blanket)
+    QTimer m_audioPollTimer;
+    QString m_activeAudioApp = "cliamp";
+    bool m_syncAudioWithDhyana = false;
+    bool m_cliampInstalled = false;
+    bool m_cliampRunning = false;
+    QString m_cliampState = "offline";
+    QString m_cliampTitle;
+    QString m_cliampArtist;
+    QString m_cliampAlbum;
+    QString m_cliampPath;
+    QString m_cliampPlaylist;
+    int m_cliampTrackIndex = -1;
+    int m_cliampTrackTotal = 0;
+    int m_cliampPositionSecs = 0;
+    int m_cliampDurationSecs = 0;
+    int m_cliampVolumeDb = 0;
+    bool m_cliampShuffle = false;
+    QString m_cliampRepeat = "Off";
+    QString m_selectedCliampPlaylist = "Recently Played";
+    QVariantList m_cliampPlaylists;
+    QVariantList m_cliampTracks;
+
+    bool m_blanketInstalled = false;
+    bool m_blanketPlaying = false;
+    int m_blanketMasterVolume = 75;
+    QString m_blanketActivePreset = "custom";
+    QMap<QString, int> m_blanketVolumes;
+    QMap<QString, int> m_blanketPrevVolumes;
+    QVariantList m_blanketPresets;
+    QVariantList m_blanketSounds;
+    QMap<QString, QObject *> m_blanketPlayers;
+    QMap<QString, QObject *> m_blanketAudioOutputs;
 };

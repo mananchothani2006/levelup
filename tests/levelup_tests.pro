@@ -1,4 +1,4 @@
-QT += core gui quick quickcontrols2 testlib dbus sql
+QT += core gui quick quickcontrols2 testlib dbus sql network multimedia
 CONFIG += c++17 testcase
 TARGET = levelup_tests
 TEMPLATE = app

@@ -19,10 +19,11 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool dhyanaVisible: false
+    property string dhyanaTab: "audio"
     property bool questsVisible: false
     property bool reviewVisible: false
     property int focusPromptTaskId: -1
-    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus || reflectionInput.activeFocus || perkSkillInput.activeFocus || perkRewardInput.activeFocus
+    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus || reflectionInput.activeFocus || perkSkillInput.activeFocus || perkRewardInput.activeFocus || cliampUriInput.activeFocus
 
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
@@ -1508,6 +1509,38 @@ ApplicationWindow {
                         }
                     }
 
+                    // Active Audio Sanctum Pill (Cliamp / Blanket)
+                    Rectangle {
+                        visible: backend.audioSummaryLabel.length > 0
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: Math.min(260, audioPillText.implicitWidth + 14)
+                        color: "#22222c"
+                        radius: Math.min(4, theme.radius)
+                        border.color: theme.accent
+                        border.width: 1
+
+                        Text {
+                            id: audioPillText
+                            width: parent.width - 14
+                            anchors.centerIn: parent
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: backend.audioSummaryLabel
+                            color: theme.accent
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                win.dhyanaTab = "audio";
+                                win.dhyanaVisible = true;
+                            }
+                        }
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -1533,7 +1566,7 @@ ApplicationWindow {
             }
         }
 
-        // Dhyana Time Ledger & Stopwatch Overlay
+        // Dhyana Time Ledger, Stopwatch & Dual Audio Sanctum Overlay (Cliamp + Blanket)
         Rectangle {
             anchors.fill: parent
             visible: win.dhyanaVisible
@@ -1545,8 +1578,9 @@ ApplicationWindow {
             }
 
             Rectangle {
-                width: Math.min(620, parent.width - 48)
-                height: Math.min(dhyanaLayout.implicitHeight + 48, parent.height - 32)
+                id: dhyanaCard
+                width: Math.min(820, parent.width - 32)
+                height: Math.min(640, parent.height - 28)
                 anchors.centerIn: parent
                 color: "#18181e"
                 radius: theme.radius
@@ -1561,20 +1595,51 @@ ApplicationWindow {
                 ColumnLayout {
                     id: dhyanaLayout
                     anchors.fill: parent
-                    anchors.margins: 24
-                    spacing: 14
+                    anchors.margins: 20
+                    spacing: 10
 
+                    // Top Header Bar
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 10
+
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            text: qsTr("Dhyana — Focus & Time Ledger")
+                            text: qsTr("Dhyana — Focus, Audio Sanctum & Time Ledger")
                             color: "#f4f4f6"
-                            font.pixelSize: 18
+                            font.pixelSize: 17
                             font.bold: true
                         }
+
+                        // Sync Audio with Dhyana Timer Toggle Pill
+                        Rectangle {
+                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: syncAudioText.implicitWidth + 18
+                            color: backend.syncAudioWithDhyana ? theme.accent : "#1e1e26"
+                            radius: Math.min(4, theme.radius)
+                            border.color: backend.syncAudioWithDhyana ? theme.accent : "#2c2c38"
+                            border.width: 1
+
+                            Text {
+                                id: syncAudioText
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: backend.syncAudioWithDhyana ? qsTr("● Timer-Audio Sync: ON") : qsTr("○ Timer-Audio Sync: OFF")
+                                color: backend.syncAudioWithDhyana ? theme.accentForeground : "#b4b4c0"
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.syncAudioWithDhyana = !backend.syncAudioWithDhyana
+                            }
+                        }
+
                         Button {
                             focusPolicy: Qt.NoFocus
                             text: qsTr("Close")
@@ -1582,227 +1647,186 @@ ApplicationWindow {
                         }
                     }
 
+                    // Compact Focus Timer & Transport Banner (Always Visible)
                     Rectangle {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 96
+                        Layout.preferredHeight: 68
                         color: "#1e1e26"
                         radius: Math.min(4, theme.radius)
                         border.color: backend.dhyanaActive ? (backend.dhyanaOvertime ? "#ffaa5c" : theme.accent) : "#2c2c38"
                         border.width: 1
 
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 4
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            spacing: 12
 
-                            Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                textFormat: Text.PlainText
-                                text: backend.dhyanaFormattedTime
-                                color: backend.dhyanaOvertime ? "#ffaa5c" : "#f4f4f6"
-                                font.pixelSize: 32
-                                font.bold: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: backend.dhyanaFormattedTime
+                                    color: backend.dhyanaOvertime ? "#ffaa5c" : "#f4f4f6"
+                                    font.pixelSize: 22
+                                    font.bold: true
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: backend.dhyanaActive
+                                          ? ((backend.dhyanaPaused ? qsTr("PAUSED · ") : (backend.dhyanaOvertime ? qsTr("OVERTIME · ") : qsTr("ACTIVE · ")))
+                                             + backend.dhyanaTaskTitle)
+                                          : qsTr("No active session — start focus timer:")
+                                    color: backend.dhyanaActive ? theme.accent : "#8e8e98"
+                                    font.pixelSize: 11
+                                    font.bold: backend.dhyanaActive
+                                }
                             }
 
-                            Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                textFormat: Text.PlainText
-                                text: backend.dhyanaActive
-                                      ? ((backend.dhyanaPaused ? qsTr("PAUSED · ") : (backend.dhyanaOvertime ? qsTr("OVERTIME · ") : qsTr("ACTIVE · ")))
-                                         + backend.dhyanaTaskTitle)
-                                      : qsTr("No active session — press Enter on a quest or start below")
-                                color: backend.dhyanaActive ? theme.accent : "#8e8e98"
-                                font.pixelSize: 12
-                                font.bold: backend.dhyanaActive
+                            Flow {
+                                Layout.alignment: Qt.AlignVCenter
+                                spacing: 6
+
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Focus Quest")
+                                    enabled: backend.selectedIndex >= 0
+                                    onClicked: backend.startSelectedQuestSession()
+                                }
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("25m")
+                                    onClicked: backend.startScreenSession("timed", 25, -1)
+                                }
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("50m")
+                                    onClicked: backend.startScreenSession("timed", 50, -1)
+                                }
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Endless")
+                                    onClicked: backend.startScreenSession("endless", 0, -1)
+                                }
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: backend.dhyanaPaused ? qsTr("Resume") : qsTr("Pause")
+                                    enabled: backend.dhyanaActive
+                                    onClicked: backend.togglePauseSession()
+                                }
+                                Button {
+                                    visible: backend.dhyanaActive && backend.dhyanaTaskId <= 0 && backend.selectedIndex >= 0
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Stop & Assign")
+                                    onClicked: backend.stopSession(backend.tasks[backend.selectedIndex].id)
+                                }
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Stop")
+                                    enabled: backend.dhyanaActive
+                                    onClicked: backend.stopSession()
+                                }
                             }
                         }
                     }
 
+                    // Primary Section Switcher: [ ♫ AUDIO SANCTUM (CLIAMP + BLANKET) ] vs [ ⏱ TIME LEDGER & BREAKDOWN ]
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
 
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("Focus Selected Quest")
-                            enabled: backend.selectedIndex >= 0
-                            onClicked: backend.startSelectedQuestSession()
-                        }
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("25m Timed")
-                            onClicked: backend.startScreenSession("timed", 25, -1)
-                        }
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("50m Timed")
-                            onClicked: backend.startScreenSession("timed", 50, -1)
-                        }
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("Endless")
-                            onClicked: backend.startScreenSession("endless", 0, -1)
-                        }
-                        Item { Layout.fillWidth: true }
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: backend.dhyanaPaused ? qsTr("Resume") : qsTr("Pause")
-                            enabled: backend.dhyanaActive
-                            onClicked: backend.togglePauseSession()
-                        }
-                        Button {
-                            visible: backend.dhyanaActive && backend.dhyanaTaskId <= 0 && backend.selectedIndex >= 0
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("Stop & Assign")
-                            onClicked: backend.stopSession(backend.tasks[backend.selectedIndex].id)
-                        }
-                        Button {
-                            focusPolicy: Qt.NoFocus
-                            text: qsTr("Stop")
-                            enabled: backend.dhyanaActive
-                            onClicked: backend.stopSession()
-                        }
-                    }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            color: win.dhyanaTab === "audio" ? "#242432" : "#15151b"
+                            radius: Math.min(4, theme.radius)
+                            border.color: win.dhyanaTab === "audio" ? theme.accent : "#282834"
+                            border.width: 1
 
-                    Text {
-                        textFormat: Text.PlainText
-                        text: qsTr("RECENT DHYANA LEDGER")
-                        color: "#8e8e98"
-                        font.pixelSize: 11
-                        font.bold: true
-                        font.letterSpacing: 1.2
-                    }
+                            RowLayout {
+                                anchors.centerIn: parent
+                                spacing: 8
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        Repeater {
-                            model: backend.recentSessions
-                            delegate: Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 34
-                                color: "#1c1c22"
-                                radius: Math.min(4, theme.radius)
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: 8
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
-                                        text: modelData.taskTitle
-                                        color: "#d4d4dc"
-                                        font.pixelSize: 12
-                                    }
-
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: modelData.mode
-                                        color: "#767682"
-                                        font.pixelSize: 11
-                                        font.bold: true
-                                    }
-
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: modelData.durationLabel
-                                        color: theme.accent
-                                        font.pixelSize: 12
-                                        font.bold: true
-                                    }
-
-                                    Rectangle {
-                                        Layout.alignment: Qt.AlignVCenter
-                                        Layout.preferredHeight: 24
-                                        Layout.preferredWidth: 38
-                                        color: trimDownArea.containsMouse && trimDownArea.enabled ? "#282834" : "#16161c"
-                                        radius: Math.min(4, theme.radius)
-                                        border.color: trimDownArea.enabled ? "#2c2c38" : "#1e1e26"
-                                        border.width: 1
-                                        opacity: trimDownArea.enabled ? 1.0 : 0.4
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: "-5m"
-                                            color: "#d4d4dc"
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                        }
-
-                                        MouseArea {
-                                            id: trimDownArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            enabled: (modelData.activeMinutes || 1) > 5
-                                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                            onClicked: backend.trimSession(modelData.id, Math.max(1, (modelData.activeMinutes || 6) - 5))
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        Layout.alignment: Qt.AlignVCenter
-                                        Layout.preferredHeight: 24
-                                        Layout.preferredWidth: 38
-                                        color: trimUpArea.containsMouse ? "#282834" : "#16161c"
-                                        radius: Math.min(4, theme.radius)
-                                        border.color: "#2c2c38"
-                                        border.width: 1
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: "+5m"
-                                            color: "#d4d4dc"
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                        }
-
-                                        MouseArea {
-                                            id: trimUpArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.trimSession(modelData.id, (modelData.activeMinutes || 1) + 5)
-                                        }
-                                    }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: qsTr("♫ AUDIO SANCTUM (CLIAMP + BLANKET)")
+                                    color: win.dhyanaTab === "audio" ? theme.accent : "#a8a8b4"
+                                    font.pixelSize: 12
+                                    font.bold: true
                                 }
+
+                                Text {
+                                    visible: backend.audioSummaryLabel.length > 0
+                                    textFormat: Text.PlainText
+                                    text: "•  " + backend.audioSummaryLabel
+                                    color: "#f4f4f6"
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 220
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: win.dhyanaTab = "audio"
                             }
                         }
 
-                        Text {
-                            visible: backend.recentSessions.length === 0
-                            textFormat: Text.PlainText
-                            text: qsTr("No completed Dhyana sessions yet")
-                            color: "#585864"
-                            font.pixelSize: 12
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            color: win.dhyanaTab === "ledger" ? "#242432" : "#15151b"
+                            radius: Math.min(4, theme.radius)
+                            border.color: win.dhyanaTab === "ledger" ? theme.accent : "#282834"
+                            border.width: 1
+
+                            Text {
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: qsTr("⏱ TIME LEDGER & QUEST BREAKDOWN (%1)").arg(win.fmtInt(backend.recentSessions.length))
+                                color: win.dhyanaTab === "ledger" ? theme.accent : "#a8a8b4"
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: win.dhyanaTab = "ledger"
+                            }
                         }
                     }
 
-                    Text {
-                        textFormat: Text.PlainText
-                        text: qsTr("PER-QUEST TIME BREAKDOWN")
-                        color: "#8e8e98"
-                        font.pixelSize: 11
-                        font.bold: true
-                        font.letterSpacing: 1.1
-                    }
-
+                    // =========================================================================
+                    // TAB 1: DHYANA AUDIO SANCTUM (Native Dual GUI for CLIAMP + BLANKET)
+                    // =========================================================================
                     ColumnLayout {
+                        visible: win.dhyanaTab === "audio"
                         Layout.fillWidth: true
-                        spacing: 6
+                        Layout.fillHeight: true
+                        spacing: 10
 
-                        Repeater {
-                            model: backend.questTimeBreakdown
-                            delegate: Rectangle {
+                        // App Switcher Bar: [ CLIAMP PLAYER ] vs [ BLANKET AMBIENT ] (both show live status)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            // Cliamp App Card Button
+                            Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 36
-                                color: "#1c1c22"
+                                Layout.preferredHeight: 46
+                                color: backend.activeAudioApp === "cliamp" ? "#20202c" : "#14141a"
                                 radius: Math.min(4, theme.radius)
+                                border.color: backend.activeAudioApp === "cliamp" ? theme.accent : "#282834"
+                                border.width: 1
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1810,36 +1834,1036 @@ ApplicationWindow {
                                     anchors.rightMargin: 12
                                     spacing: 10
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
-                                        text: modelData.title + (modelData.status === "completed" ? qsTr("  [Done]") : "")
-                                        color: modelData.status === "completed" ? "#9a9aa6" : "#f4f4f6"
-                                        font.pixelSize: 12
+                                    Rectangle {
+                                        Layout.preferredWidth: 10
+                                        Layout.preferredHeight: 10
+                                        radius: 5
+                                        color: backend.cliampState === "playing"
+                                               ? theme.accent
+                                               : (backend.cliampRunning ? "#ffaa5c" : "#585864")
                                     }
 
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: qsTr("%1 sess • %2 / ~%3m")
-                                              .arg(win.fmtInt(modelData.sessionCount))
-                                              .arg(modelData.trackedLabel)
-                                              .arg(win.fmtInt(modelData.estimatedMinutes))
-                                        color: theme.accent
-                                        font.pixelSize: 11
-                                        font.bold: true
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 1
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("CLIAMP MUSIC / SPOTIFY / FM")
+                                            color: backend.activeAudioApp === "cliamp" ? "#f4f4f6" : "#b4b4c0"
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: backend.cliampRunning
+                                                  ? (backend.cliampTitle.length > 0
+                                                     ? (backend.cliampState.toUpperCase() + " · " + backend.cliampTitle)
+                                                     : qsTr("Connected · Ready to load playlist"))
+                                                  : qsTr("Daemon offline — click to start or select playlist")
+                                            color: backend.cliampState === "playing" ? theme.accent : "#8e8e98"
+                                            font.pixelSize: 11
+                                        }
                                     }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.activeAudioApp = "cliamp"
+                                }
+                            }
+
+                            // Blanket App Card Button
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 46
+                                color: backend.activeAudioApp === "blanket" ? "#20202c" : "#14141a"
+                                radius: Math.min(4, theme.radius)
+                                border.color: backend.activeAudioApp === "blanket" ? theme.accent : "#282834"
+                                border.width: 1
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 10
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 10
+                                        Layout.preferredHeight: 10
+                                        radius: 5
+                                        color: (backend.blanketPlaying && backend.blanketActiveSoundCount > 0)
+                                               ? theme.accent
+                                               : (backend.blanketActiveSoundCount > 0 ? "#ffaa5c" : "#585864")
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 1
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("BLANKET AMBIENT SOUNDSCAPES")
+                                            color: backend.activeAudioApp === "blanket" ? "#f4f4f6" : "#b4b4c0"
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: backend.blanketPlaying && backend.blanketActiveSoundCount > 0
+                                                  ? qsTr("PLAYING · %1 active sounds · Master %2%")
+                                                        .arg(win.fmtInt(backend.blanketActiveSoundCount))
+                                                        .arg(win.fmtInt(backend.blanketMasterVolume))
+                                                  : qsTr("Paused / Idle · 14 ambient loops ready")
+                                            color: (backend.blanketPlaying && backend.blanketActiveSoundCount > 0) ? theme.accent : "#8e8e98"
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.activeAudioApp = "blanket"
                                 }
                             }
                         }
 
-                        Text {
-                            visible: backend.questTimeBreakdown.length === 0
-                            textFormat: Text.PlainText
-                            text: qsTr("No per-quest time logged yet")
-                            color: "#585864"
-                            font.pixelSize: 12
+                        // -----------------------------------------------------------------
+                        // SUB-VIEW A: CLIAMP PLAYER & PLAYLIST / TRACK BROWSER
+                        // -----------------------------------------------------------------
+                        ColumnLayout {
+                            visible: backend.activeAudioApp === "cliamp"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 8
+
+                            // Cliamp Now Playing & Transport Deck
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 134
+                                color: "#14141a"
+                                radius: Math.min(4, theme.radius)
+                                border.color: backend.cliampState === "playing" ? theme.accent : "#282834"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 6
+
+                                    // Row 1: Track Title, Artist, Daemon controls
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 2
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampTitle.length > 0
+                                                      ? backend.cliampTitle
+                                                      : (backend.cliampRunning ? qsTr("No track active — select a playlist or track below") : qsTr("Cliamp Daemon Offline"))
+                                                color: "#f4f4f6"
+                                                font.pixelSize: 15
+                                                font.bold: true
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampArtist.length > 0
+                                                      ? (backend.cliampArtist + (backend.cliampAlbum.length > 0 ? ("  •  " + backend.cliampAlbum) : ""))
+                                                      : (backend.cliampPlaylist.length > 0 ? backend.cliampPlaylist : qsTr("Spotify / Radio / Local TOML Playlists"))
+                                                color: "#9a9aa6"
+                                                font.pixelSize: 12
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: backend.cliampFormattedProgress
+                                            color: theme.accent
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            text: backend.cliampRunning ? qsTr("Restart") : qsTr("Start Daemon")
+                                            onClicked: backend.startCliampDaemon("spotify")
+                                        }
+
+                                        Button {
+                                            visible: backend.cliampRunning
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Stop Daemon")
+                                            onClicked: backend.stopCliampDaemon()
+                                        }
+                                    }
+
+                                    // Row 2: Track Progress Bar
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 6
+                                        color: "#22222c"
+                                        radius: 3
+
+                                        Rectangle {
+                                            width: backend.cliampDurationSecs > 0
+                                                   ? Math.min(parent.width, Math.max(0, (backend.cliampPositionSecs / backend.cliampDurationSecs) * parent.width))
+                                                   : 0
+                                            height: parent.height
+                                            color: theme.accent
+                                            radius: 3
+                                        }
+                                    }
+
+                                    // Row 3: Transport Controls + Shuffle/Repeat + Volume dB Slider
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            text: qsTr("⏮ Prev")
+                                            onClicked: backend.cliampPrev()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            highlighted: backend.cliampState === "playing"
+                                            text: backend.cliampState === "playing" ? qsTr("⏸ Pause") : qsTr("▶ Play")
+                                            onClicked: backend.cliampTogglePlay()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            text: qsTr("⏭ Next")
+                                            onClicked: backend.cliampNext()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("⏹ Stop")
+                                            onClicked: backend.cliampStop()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: !backend.cliampShuffle
+                                            highlighted: backend.cliampShuffle
+                                            text: backend.cliampShuffle ? qsTr("Shuffle: ON") : qsTr("Shuffle")
+                                            onClicked: backend.cliampToggleShuffle()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Repeat: %1").arg(backend.cliampRepeat)
+                                            onClicked: backend.cliampCycleRepeat()
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        // Volume Controls (-30dB to +6dB)
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("VOL %1%2dB").arg(backend.cliampVolumeDb > 0 ? "+" : "").arg(win.fmtInt(backend.cliampVolumeDb))
+                                            color: "#b4b4c0"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 26
+                                            Layout.preferredHeight: 24
+                                            color: "#22222c"
+                                            radius: 3
+                                            border.color: "#323240"
+                                            border.width: 1
+                                            Text {
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: "-3"
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampSetVolume(backend.cliampVolumeDb - 3)
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            id: cliampVolBar
+                                            Layout.preferredWidth: 84
+                                            Layout.preferredHeight: 10
+                                            color: "#22222c"
+                                            radius: 5
+                                            border.color: "#323240"
+                                            border.width: 1
+
+                                            Rectangle {
+                                                width: Math.max(0, Math.min(parent.width, ((backend.cliampVolumeDb + 30) / 36.0) * parent.width))
+                                                height: parent.height
+                                                radius: 5
+                                                color: theme.accent
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: function(mouse) {
+                                                    const ratio = Math.max(0, Math.min(1, mouse.x / cliampVolBar.width));
+                                                    backend.cliampSetVolume(Math.round(-30 + ratio * 36));
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 26
+                                            Layout.preferredHeight: 24
+                                            color: "#22222c"
+                                            radius: 3
+                                            border.color: "#323240"
+                                            border.width: 1
+                                            Text {
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: "+3"
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampSetVolume(backend.cliampVolumeDb + 3)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Playlist Selector & Direct URI/Stream Input Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: qsTr("PLAYLISTS:")
+                                    color: "#8e8e98"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+
+                                Repeater {
+                                    model: backend.cliampPlaylists
+                                    delegate: Rectangle {
+                                        Layout.preferredHeight: 28
+                                        Layout.preferredWidth: plPillText.implicitWidth + 18
+                                        color: modelData.isSelected ? theme.accent : "#1c1c24"
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: modelData.isSelected ? theme.accent : "#2c2c38"
+                                        border.width: 1
+
+                                        Text {
+                                            id: plPillText
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: modelData.name + " (" + win.fmtInt(modelData.trackCount) + ")"
+                                            color: modelData.isSelected ? theme.accentForeground : "#d4d4dc"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.selectedCliampPlaylist = modelData.name
+                                            onDoubleClicked: backend.cliampLoadPlaylist(modelData.name)
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Load & Play Playlist")
+                                    onClicked: backend.cliampLoadPlaylist(backend.selectedCliampPlaylist)
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                TextField {
+                                    id: cliampUriInput
+                                    Layout.preferredWidth: 190
+                                    placeholderText: qsTr("spotify:track:... or stream URL")
+                                    font.pixelSize: 12
+                                    Keys.onReturnPressed: {
+                                        if (cliampUriInput.text.trim().length > 0) {
+                                            backend.cliampPlayTrack(cliampUriInput.text.trim());
+                                            cliampUriInput.text = "";
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    focusPolicy: Qt.NoFocus
+                                    text: qsTr("Queue")
+                                    onClicked: {
+                                        if (cliampUriInput.text.trim().length > 0) {
+                                            backend.cliampPlayTrack(cliampUriInput.text.trim());
+                                            cliampUriInput.text = "";
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Scrollable Track Browser ListView
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                color: "#14141a"
+                                radius: Math.min(4, theme.radius)
+                                border.color: "#272730"
+                                border.width: 1
+
+                                ListView {
+                                    id: cliampTrackListView
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    clip: true
+                                    spacing: 4
+                                    model: backend.cliampTracks
+
+                                    delegate: Rectangle {
+                                        width: cliampTrackListView.width
+                                        height: 36
+                                        color: modelData.isPlaying ? "#242434" : (trackHover.containsMouse ? "#1e1e28" : "#181820")
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: modelData.isPlaying ? theme.accent : "#24242e"
+                                        border.width: 1
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 10
+
+                                            Text {
+                                                Layout.preferredWidth: 26
+                                                textFormat: Text.PlainText
+                                                text: modelData.isPlaying ? "▶" : (win.fmtInt(modelData.index) + ".")
+                                                color: modelData.isPlaying ? theme.accent : "#767682"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.title
+                                                color: modelData.isPlaying ? theme.accent : "#f4f4f6"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                            }
+
+                                            Text {
+                                                Layout.preferredWidth: 180
+                                                Layout.minimumWidth: 0
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.artist
+                                                color: "#9a9aa6"
+                                                font.pixelSize: 11
+                                            }
+
+                                            Rectangle {
+                                                Layout.preferredHeight: 20
+                                                Layout.preferredWidth: srcLabel.implicitWidth + 10
+                                                color: "#22222c"
+                                                radius: 3
+                                                Text {
+                                                    id: srcLabel
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.source
+                                                    color: theme.accent
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                }
+                                            }
+
+                                            Text {
+                                                Layout.preferredWidth: 44
+                                                horizontalAlignment: Text.AlignRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.durationLabel
+                                                color: "#8e8e98"
+                                                font.pixelSize: 11
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: trackHover
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.cliampPlayTrack(modelData.path, modelData.title, modelData.artist)
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: backend.cliampTracks.length === 0
+                                    textFormat: Text.PlainText
+                                    text: qsTr("No tracks in playlist \"%1\" — select Recently Played or queue a URI above")
+                                          .arg(backend.selectedCliampPlaylist)
+                                    color: "#767682"
+                                    font.pixelSize: 12
+                                }
+                            }
                         }
+
+                        // -----------------------------------------------------------------
+                        // SUB-VIEW B: BLANKET AMBIENT SOUNDSCAPE MIXER (14 Channels)
+                        // -----------------------------------------------------------------
+                        ColumnLayout {
+                            visible: backend.activeAudioApp === "blanket"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 8
+
+                            // Blanket Master Control & Preset Deck
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 92
+                                color: "#14141a"
+                                radius: Math.min(4, theme.radius)
+                                border.color: (backend.blanketPlaying && backend.blanketActiveSoundCount > 0) ? theme.accent : "#282834"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 8
+
+                                    // Master Play/Pause + Master Volume + Reset + Open Blanket GTK
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            highlighted: backend.blanketPlaying
+                                            text: backend.blanketPlaying ? qsTr("⏸ Pause Ambient") : qsTr("▶ Play Ambient")
+                                            onClicked: backend.blanketTogglePlay()
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("%1 / 14 sounds active").arg(win.fmtInt(backend.blanketActiveSoundCount))
+                                            color: backend.blanketActiveSoundCount > 0 ? theme.accent : "#8e8e98"
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("MASTER %1%").arg(win.fmtInt(backend.blanketMasterVolume))
+                                            color: "#b4b4c0"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        Rectangle {
+                                            id: blanketMasterBar
+                                            Layout.preferredWidth: 100
+                                            Layout.preferredHeight: 10
+                                            color: "#22222c"
+                                            radius: 5
+                                            border.color: "#323240"
+                                            border.width: 1
+
+                                            Rectangle {
+                                                width: (backend.blanketMasterVolume / 100.0) * parent.width
+                                                height: parent.height
+                                                radius: 5
+                                                color: theme.accent
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: function(mouse) {
+                                                    const pct = Math.round(Math.max(0, Math.min(1, mouse.x / blanketMasterBar.width)) * 100);
+                                                    backend.blanketSetMasterVolume(pct);
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Reset All")
+                                            onClicked: backend.blanketResetAll()
+                                        }
+
+                                        Button {
+                                            focusPolicy: Qt.NoFocus
+                                            flat: true
+                                            text: qsTr("Open Blanket App")
+                                            onClicked: backend.launchBlanketApp()
+                                        }
+                                    }
+
+                                    // Curated Ambient Presets Row
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("PRESETS:")
+                                            color: "#8e8e98"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        Repeater {
+                                            model: backend.blanketPresets
+                                            delegate: Rectangle {
+                                                Layout.preferredHeight: 26
+                                                Layout.preferredWidth: presetPillLabel.implicitWidth + 16
+                                                color: backend.blanketActivePreset === modelData.id ? theme.accent : "#1e1e28"
+                                                radius: Math.min(4, theme.radius)
+                                                border.color: backend.blanketActivePreset === modelData.id ? theme.accent : "#2c2c38"
+                                                border.width: 1
+
+                                                Text {
+                                                    id: presetPillLabel
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.title
+                                                    color: backend.blanketActivePreset === modelData.id ? theme.accentForeground : "#d4d4dc"
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.blanketApplyPreset(modelData.id)
+                                                }
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+
+                            // 14 Blanket Sound Channels List
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                color: "#14141a"
+                                radius: Math.min(4, theme.radius)
+                                border.color: "#272730"
+                                border.width: 1
+
+                                ListView {
+                                    id: blanketSoundListView
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    clip: true
+                                    spacing: 4
+                                    model: backend.blanketSounds
+
+                                    delegate: Rectangle {
+                                        width: blanketSoundListView.width
+                                        height: 36
+                                        color: modelData.active ? "#20202c" : "#181820"
+                                        radius: Math.min(4, theme.radius)
+                                        border.color: modelData.active ? theme.accent : "#24242e"
+                                        border.width: 1
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 10
+
+                                            // Toggle Mute/Unmute Pill
+                                            Rectangle {
+                                                Layout.preferredWidth: 24
+                                                Layout.preferredHeight: 24
+                                                radius: 12
+                                                color: modelData.active ? theme.accent : "#22222c"
+                                                border.color: modelData.active ? theme.accent : "#343442"
+                                                border.width: 1
+
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.icon
+                                                    font.pixelSize: 12
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.blanketToggleSound(modelData.id)
+                                                }
+                                            }
+
+                                            // Sound Title
+                                            Text {
+                                                Layout.preferredWidth: 120
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.title
+                                                color: modelData.active ? "#f4f4f6" : "#a8a8b4"
+                                                font.pixelSize: 13
+                                                font.bold: modelData.active
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.blanketToggleSound(modelData.id)
+                                                }
+                                            }
+
+                                            // Category Badge
+                                            Rectangle {
+                                                Layout.preferredHeight: 20
+                                                Layout.preferredWidth: 64
+                                                color: "#22222c"
+                                                radius: 3
+
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.category.toUpperCase()
+                                                    color: "#8e8e98"
+                                                    font.pixelSize: 9
+                                                    font.bold: true
+                                                }
+                                            }
+
+                                            // -10% Step Button
+                                            Rectangle {
+                                                Layout.preferredWidth: 26
+                                                Layout.preferredHeight: 22
+                                                color: "#22222c"
+                                                radius: 3
+                                                border.color: "#323240"
+                                                border.width: 1
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: "−"
+                                                    color: "#d4d4dc"
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.blanketSetSoundVolume(modelData.id, modelData.volume - 10)
+                                                }
+                                            }
+
+                                            // Interactive Sound Volume Slider Bar (0-100%)
+                                            Rectangle {
+                                                id: soundVolBar
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 10
+                                                color: "#22222c"
+                                                radius: 5
+                                                border.color: "#323240"
+                                                border.width: 1
+
+                                                Rectangle {
+                                                    width: (modelData.volume / 100.0) * parent.width
+                                                    height: parent.height
+                                                    radius: 5
+                                                    color: modelData.active ? theme.accent : "#585864"
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: function(mouse) {
+                                                        const pct = Math.round(Math.max(0, Math.min(1, mouse.x / soundVolBar.width)) * 100);
+                                                        backend.blanketSetSoundVolume(modelData.id, pct);
+                                                    }
+                                                    onPositionChanged: function(mouse) {
+                                                        if (pressed) {
+                                                            const pct = Math.round(Math.max(0, Math.min(1, mouse.x / soundVolBar.width)) * 100);
+                                                            backend.blanketSetSoundVolume(modelData.id, pct);
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // +10% Step Button
+                                            Rectangle {
+                                                Layout.preferredWidth: 26
+                                                Layout.preferredHeight: 22
+                                                color: "#22222c"
+                                                radius: 3
+                                                border.color: "#323240"
+                                                border.width: 1
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: "+"
+                                                    color: "#d4d4dc"
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.blanketSetSoundVolume(modelData.id, modelData.volume + 10)
+                                                }
+                                            }
+
+                                            // Volume Readout
+                                            Text {
+                                                Layout.preferredWidth: 42
+                                                horizontalAlignment: Text.AlignRight
+                                                textFormat: Text.PlainText
+                                                text: modelData.active ? (win.fmtInt(modelData.volume) + "%") : qsTr("OFF")
+                                                color: modelData.active ? theme.accent : "#686874"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // =========================================================================
+                    // TAB 2: RECENT DHYANA LEDGER & PER-QUEST TIME BREAKDOWN
+                    // =========================================================================
+                    ColumnLayout {
+                        visible: win.dhyanaTab === "ledger"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: qsTr("RECENT DHYANA LEDGER")
+                            color: "#8e8e98"
+                            font.pixelSize: 11
+                            font.bold: true
+                            font.letterSpacing: 1.2
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.recentSessions
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+                                    color: "#1c1c22"
+                                    radius: Math.min(4, theme.radius)
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        spacing: 8
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: modelData.taskTitle
+                                            color: "#d4d4dc"
+                                            font.pixelSize: 12
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: modelData.mode
+                                            color: "#767682"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: modelData.durationLabel
+                                            color: theme.accent
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            Layout.preferredHeight: 24
+                                            Layout.preferredWidth: 38
+                                            color: trimDownArea.containsMouse && trimDownArea.enabled ? "#282834" : "#16161c"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: trimDownArea.enabled ? "#2c2c38" : "#1e1e26"
+                                            border.width: 1
+                                            opacity: trimDownArea.enabled ? 1.0 : 0.4
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: "-5m"
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+
+                                            MouseArea {
+                                                id: trimDownArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                enabled: (modelData.activeMinutes || 1) > 5
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onClicked: backend.trimSession(modelData.id, Math.max(1, (modelData.activeMinutes || 6) - 5))
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            Layout.preferredHeight: 24
+                                            Layout.preferredWidth: 38
+                                            color: trimUpArea.containsMouse ? "#282834" : "#16161c"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: "#2c2c38"
+                                            border.width: 1
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: "+5m"
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+
+                                            MouseArea {
+                                                id: trimUpArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.trimSession(modelData.id, (modelData.activeMinutes || 1) + 5)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: backend.recentSessions.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("No completed Dhyana sessions yet")
+                                color: "#585864"
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: qsTr("PER-QUEST TIME BREAKDOWN")
+                            color: "#8e8e98"
+                            font.pixelSize: 11
+                            font.bold: true
+                            font.letterSpacing: 1.1
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.questTimeBreakdown
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 36
+                                    color: "#1c1c22"
+                                    radius: Math.min(4, theme.radius)
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        spacing: 10
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            text: modelData.title + (modelData.status === "completed" ? qsTr("  [Done]") : "")
+                                            color: modelData.status === "completed" ? "#9a9aa6" : "#f4f4f6"
+                                            font.pixelSize: 12
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("%1 sess • %2 / ~%3m")
+                                                  .arg(win.fmtInt(modelData.sessionCount))
+                                                  .arg(modelData.trackedLabel)
+                                                  .arg(win.fmtInt(modelData.estimatedMinutes))
+                                            color: theme.accent
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: backend.questTimeBreakdown.length === 0
+                                textFormat: Text.PlainText
+                                text: qsTr("No per-quest time logged yet")
+                                color: "#585864"
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
                     }
                 }
             }

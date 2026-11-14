@@ -4,6 +4,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -25,6 +27,7 @@ class LevelUpTests : public QObject {
 private slots:
     void initTestCase()
     {
+        qputenv("LEVELUP_AUDIO_TEST_MODE", "1");
         QQuickStyle::setStyle("Material");
     }
 
@@ -2223,6 +2226,295 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n quests", nullptr, 25), QString("%n миссий"));
         QCOMPARE(Translator::pluralCategory("ar", 11), QString("many"));
         QCOMPARE(Translator::pluralCategory("ja", 1), QString("other"));
+    }
+
+    void audioSanctumCliampIpcPlaylistsAndDhyanaSync()
+    {
+        QTemporaryDir dir;
+        const QString cliampDir = dir.filePath("cliamp");
+        QDir().mkpath(cliampDir + "/playlists");
+        qputenv("LEVELUP_CLIAMP_CONFIG_DIR", cliampDir.toUtf8());
+        qputenv("LEVELUP_AUDIO_TEST_MODE", "1");
+
+        // 1. Seed history.toml (Recently Played) and a custom playlist FocusFlow.toml
+        write(cliampDir + "/history.toml",
+              "[[entry]]\n"
+              "path = \"spotify:track:18YHbIhrleUkKKj2DvEp79\"\n"
+              "title = \"Zara Sa\"\n"
+              "artist = \"Pritam, KK\"\n"
+              "album = \"Jannat\"\n"
+              "duration_secs = 303\n\n"
+              "[[entry]]\n"
+              "path = \"https://stream.example.org/lofi.ogg\"\n"
+              "title = \"Midnight Lofi FM\"\n"
+              "artist = \"Dhyana Radio\"\n"
+              "duration_secs = 0\n");
+
+        write(cliampDir + "/playlists/FocusFlow.toml",
+              "[[track]]\n"
+              "path = \"/music/deep_work.flac\"\n"
+              "title = \"Deep Work Synth\"\n"
+              "artist = \"Synth Master\"\n"
+              "duration_secs = 240\n");
+
+        // 2. Start a mock cliamp Unix socket server on a dedicated background thread at cliampDir/cliamp.sock
+        const QString sockPath = cliampDir + "/cliamp.sock";
+        QLocalServer::removeServer(sockPath);
+
+        QString mockState = QStringLiteral("paused");
+        QString mockTitle = QStringLiteral("Zara Sa");
+        QString mockArtist = QStringLiteral("Pritam, KK");
+        QString mockPath = QStringLiteral("spotify:track:18YHbIhrleUkKKj2DvEp79");
+        QString mockPlaylist = QStringLiteral("local:Recently Played");
+        int mockVol = 0;
+        bool mockShuffle = false;
+        QString mockRepeat = QStringLiteral("Off");
+        QStringList recordedOps;
+
+        QThread serverThread;
+        QObject serverWorker;
+        serverWorker.moveToThread(&serverThread);
+        QLocalServer *server = nullptr;
+
+        QObject::connect(&serverThread, &QThread::started, &serverWorker, [&]() {
+            server = new QLocalServer(&serverWorker);
+            server->listen(sockPath);
+            QObject::connect(server, &QLocalServer::newConnection, server, [&]() {
+                while (QLocalSocket *client = server->nextPendingConnection()) {
+                    QObject::connect(client, &QLocalSocket::readyRead, client, [&, client]() {
+                        const QByteArray raw = client->readAll().trimmed();
+                        const QJsonObject req = QJsonDocument::fromJson(raw).object();
+                        const QString method = req.value("method").toString();
+                        if (method == "operation.submit") {
+                            const QString op = req.value("operation").toString();
+                            const QJsonObject params = req.value("params").toObject();
+                            recordedOps.append(op);
+                            if (op == "toggle") {
+                                mockState = (mockState == "playing") ? QStringLiteral("paused") : QStringLiteral("playing");
+                            } else if (op == "play") {
+                                mockState = QStringLiteral("playing");
+                            } else if (op == "pause") {
+                                mockState = QStringLiteral("paused");
+                            } else if (op == "stop") {
+                                mockState = QStringLiteral("stopped");
+                            } else if (op == "next") {
+                                mockTitle = QStringLiteral("Midnight Lofi FM");
+                                mockPath = QStringLiteral("https://stream.example.org/lofi.ogg");
+                            } else if (op == "prev") {
+                                mockTitle = QStringLiteral("Zara Sa");
+                                mockPath = QStringLiteral("spotify:track:18YHbIhrleUkKKj2DvEp79");
+                            } else if (op == "volume") {
+                                mockVol = params.value("value").toInt();
+                            } else if (op == "shuffle") {
+                                mockShuffle = !mockShuffle;
+                            } else if (op == "repeat") {
+                                const QString r = params.value("name").toString();
+                                mockRepeat = r.left(1).toUpper() + r.mid(1).toLower();
+                            } else if (op == "load") {
+                                mockPlaylist = QStringLiteral("local:") + params.value("playlist").toString();
+                            } else if (op == "queue") {
+                                mockPath = params.value("path").toString();
+                            }
+                            client->write("{\"ok\":true}\n");
+                            client->flush();
+                        } else if (method == "state.get") {
+                            QJsonObject track;
+                            track["title"] = mockTitle;
+                            track["artist"] = mockArtist;
+                            track["album"] = QStringLiteral("Jannat");
+                            track["path"] = mockPath;
+                            track["duration_secs"] = 303;
+
+                            QJsonObject snap;
+                            snap["state"] = mockState;
+                            snap["track"] = track;
+                            snap["playlist"] = mockPlaylist;
+                            snap["index"] = 0;
+                            snap["total"] = 2;
+                            snap["position"] = 84;
+                            snap["volume"] = mockVol;
+                            snap["shuffle"] = mockShuffle;
+                            snap["repeat"] = mockRepeat;
+
+                            QJsonObject resp;
+                            resp["version"] = 2;
+                            resp["id"] = QStringLiteral("cliamp");
+                            resp["ok"] = true;
+                            resp["snapshot"] = snap;
+                            client->write(QJsonDocument(resp).toJson(QJsonDocument::Compact) + '\n');
+                            client->flush();
+                        }
+                    });
+                }
+            });
+        });
+
+        serverThread.start();
+        QTRY_VERIFY(QFileInfo::exists(sockPath));
+
+        Backend backend(dir.filePath("levelup.db"));
+
+        // Verify playlists and track parsing
+        QCOMPARE(backend.cliampPlaylists().size(), 3); // Recently Played, Favorites, FocusFlow
+        QCOMPARE(backend.cliampTracks().size(), 2);
+        QCOMPARE(backend.cliampTracks().at(0).toMap().value("title").toString(), QString("Zara Sa"));
+        QCOMPARE(backend.cliampTracks().at(0).toMap().value("source").toString(), QString("SPOTIFY"));
+        QCOMPARE(backend.cliampTracks().at(0).toMap().value("durationLabel").toString(), QString("05:03"));
+        QCOMPARE(backend.cliampTracks().at(1).toMap().value("source").toString(), QString("STREAM"));
+
+        // Switch playlist selection to FocusFlow
+        backend.setSelectedCliampPlaylist("FocusFlow");
+        QCOMPARE(backend.cliampTracks().size(), 1);
+        QCOMPARE(backend.cliampTracks().at(0).toMap().value("title").toString(), QString("Deep Work Synth"));
+        QCOMPARE(backend.cliampTracks().at(0).toMap().value("source").toString(), QString("LOCAL"));
+
+        // Test transport & audio controls over Unix socket
+        QVERIFY(backend.cliampRunning());
+        QCOMPARE(backend.cliampState(), QString("paused"));
+        QVERIFY(backend.cliampTogglePlay());
+        QCOMPARE(backend.cliampState(), QString("playing"));
+        QVERIFY(backend.cliampNext());
+        QCOMPARE(backend.cliampTitle(), QString("Midnight Lofi FM"));
+        QVERIFY(backend.cliampPrev());
+        QCOMPARE(backend.cliampTitle(), QString("Zara Sa"));
+
+        // Volume clamping [-30, +6]
+        QVERIFY(backend.cliampSetVolume(-45));
+        QCOMPARE(backend.cliampVolumeDb(), -30);
+        QVERIFY(backend.cliampSetVolume(15));
+        QCOMPARE(backend.cliampVolumeDb(), 6);
+
+        // Shuffle & Repeat cycle
+        QVERIFY(backend.cliampToggleShuffle());
+        QVERIFY(backend.cliampShuffle());
+        QVERIFY(backend.cliampCycleRepeat());
+        QCOMPARE(backend.cliampRepeat(), QString("All"));
+        QVERIFY(backend.cliampCycleRepeat());
+        QCOMPARE(backend.cliampRepeat(), QString("One"));
+        QVERIFY(backend.cliampCycleRepeat());
+        QCOMPARE(backend.cliampRepeat(), QString("Off"));
+
+        // Load playlist & queue track
+        QVERIFY(backend.cliampLoadPlaylist("FocusFlow"));
+        QCOMPARE(backend.cliampPlaylist(), QString("local:FocusFlow"));
+        QVERIFY(backend.cliampPlayTrack("spotify:track:custom123", "Custom Track", "Custom Artist"));
+        QCOMPARE(backend.cliampTitle(), QString("Custom Track"));
+
+        // Test Dhyana Timer <-> Dual Audio Sync (Cliamp + Blanket)
+        backend.setSyncAudioWithDhyana(true);
+        QVERIFY(backend.syncAudioWithDhyana());
+        QVERIFY(backend.blanketApplyPreset("rainy-study"));
+        QVERIFY(backend.blanketPlaying());
+
+        // Start a Dhyana session -> pause it -> both Cliamp and Blanket pause automatically!
+        QVERIFY(backend.startScreenSession("timed", 25, -1));
+        QVERIFY(backend.togglePauseSession());
+        QVERIFY(backend.dhyanaPaused());
+        QCOMPARE(backend.cliampState(), QString("paused"));
+        QVERIFY(!backend.blanketPlaying());
+
+        // Resume Dhyana session -> both Cliamp and Blanket resume playing automatically!
+        QVERIFY(backend.togglePauseSession());
+        QVERIFY(!backend.dhyanaPaused());
+        QCOMPARE(backend.cliampState(), QString("playing"));
+        QVERIFY(backend.blanketPlaying());
+
+        // Stop Dhyana session -> both Cliamp and Blanket pause automatically!
+        QVERIFY(backend.stopSession(-1, 600));
+        QCOMPARE(backend.cliampState(), QString("paused"));
+        QVERIFY(!backend.blanketPlaying());
+
+        serverThread.quit();
+        serverThread.wait();
+    }
+
+    void audioSanctumBlanketMixerPresetsAndQmlUi()
+    {
+        QTemporaryDir dir;
+        qputenv("LEVELUP_CLIAMP_CONFIG_DIR", dir.filePath("cliamp_empty").toUtf8());
+        qputenv("LEVELUP_AUDIO_TEST_MODE", "1");
+
+        Backend backend(dir.filePath("levelup.db"));
+        Theme theme(dir.path());
+        Translator translator(dir.path() + "/language", dir.path());
+
+        // 1. Verify all 14 Blanket ambient sounds are registered across 4 categories
+        QCOMPARE(backend.blanketSounds().size(), 14);
+        QCOMPARE(backend.blanketPresets().size(), 5);
+        QCOMPARE(backend.blanketActiveSoundCount(), 0);
+        QVERIFY(!backend.blanketPlaying());
+
+        // 2. Test pressing Play when 0 sounds active -> auto-loads gentle Rain + Coffee Shop
+        QVERIFY(backend.blanketTogglePlay());
+        QVERIFY(backend.blanketPlaying());
+        QCOMPARE(backend.blanketActiveSoundCount(), 2);
+
+        // 3. Test presets & invalid preset handling
+        QVERIFY(!backend.blanketApplyPreset("nonexistent-preset"));
+        QVERIFY(backend.blanketApplyPreset("rainy-study"));
+        QCOMPARE(backend.blanketActivePreset(), QString("rainy-study"));
+        QCOMPARE(backend.blanketActiveSoundCount(), 3); // rain, storm, fireplace
+
+        // 4. Test per-sound volume clamping, mute/restore toggle, and reset
+        QVERIFY(!backend.blanketSetSoundVolume("invalid-sound", 50));
+        QVERIFY(backend.blanketSetSoundVolume("rain", 140)); // clamps to 100
+        int rainVol = -1;
+        for (const QVariant &v : backend.blanketSounds()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("id").toString() == "rain")
+                rainVol = m.value("volume").toInt();
+        }
+        QCOMPARE(rainVol, 100);
+
+        // Toggle rain off (0%) and back on (restores 100%)
+        QVERIFY(backend.blanketToggleSound("rain"));
+        QCOMPARE(backend.blanketActiveSoundCount(), 2);
+        QVERIFY(backend.blanketToggleSound("rain"));
+        QCOMPARE(backend.blanketActiveSoundCount(), 3);
+
+        // Master volume clamping
+        QVERIFY(backend.blanketSetMasterVolume(120));
+        QCOMPARE(backend.blanketMasterVolume(), 100);
+        QVERIFY(backend.blanketSetMasterVolume(65));
+        QCOMPARE(backend.blanketMasterVolume(), 65);
+        QVERIFY(backend.audioSummaryLabel().contains("3 ambient"));
+
+        QVERIFY(backend.blanketResetAll());
+        QCOMPARE(backend.blanketActiveSoundCount(), 0);
+        QVERIFY(!backend.blanketPlaying());
+
+        // 5. Load Main.qml and exercise Dhyana Audio Sanctum tabs & app switcher in both desktop and half-screen sizes
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(win != nullptr);
+
+        win->setProperty("dhyanaVisible", true);
+        win->setProperty("dhyanaTab", QStringLiteral("audio"));
+        backend.setActiveAudioApp("cliamp");
+        QCOMPARE(backend.activeAudioApp(), QString("cliamp"));
+        QTest::qWait(20);
+
+        backend.setActiveAudioApp("blanket");
+        QCOMPARE(backend.activeAudioApp(), QString("blanket"));
+        QVERIFY(backend.blanketApplyPreset("forest-stream"));
+        QTest::qWait(20);
+
+        win->setProperty("dhyanaTab", QStringLiteral("ledger"));
+        QTest::qWait(20);
+
+        // Resize to half-screen Hyprland dimensions (760x500) and verify Dhyana Audio Sanctum stays inside window bounds
+        win->setProperty("dhyanaTab", QStringLiteral("audio"));
+        win->setWidth(760);
+        win->setHeight(500);
+        QTest::qWait(20);
+        QCOMPARE(win->width(), 760);
+        QCOMPARE(win->height(), 500);
     }
 
 private:

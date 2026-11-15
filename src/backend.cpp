@@ -4842,7 +4842,8 @@ void Backend::refreshAudioState() {
 // ============================================================================
 
 void Backend::rebuildBlanketSoundModels() {
-    QVariantList list;
+    QVariantList activeList;
+    QVariantList inactiveList;
     for (const auto &def : kBlanketSoundDefs) {
         const QString id = QString::fromLatin1(def.id);
         const int vol = std::clamp(m_blanketVolumes.value(id, 0), 0, 100);
@@ -4853,9 +4854,14 @@ void Backend::rebuildBlanketSoundModels() {
         item["icon"] = QString::fromUtf8(def.icon);
         item["volume"] = vol;
         item["active"] = (vol > 0);
-        list.append(item);
+        if (vol > 0) {
+            activeList.append(item);
+        } else {
+            inactiveList.append(item);
+        }
     }
-    m_blanketSounds = list;
+    activeList.append(inactiveList);
+    m_blanketSounds = activeList;
 }
 
 QString Backend::ensureBlanketSoundExtracted(const QString &soundId) const {

@@ -2636,6 +2636,13 @@ private slots:
         QCOMPARE(backend.blanketActiveSoundCount(), 0);
         QVERIFY(!backend.blanketPlaying());
 
+        // Active sounds float to the top; deselecting returns them to their canonical position
+        QCOMPARE(backend.blanketSounds().last().toMap().value("id").toString(), QString("white-noise"));
+        QVERIFY(backend.blanketSetSoundVolume("white-noise", 40));
+        QCOMPARE(backend.blanketSounds().first().toMap().value("id").toString(), QString("white-noise"));
+        QVERIFY(backend.blanketToggleSound("white-noise"));
+        QCOMPARE(backend.blanketSounds().last().toMap().value("id").toString(), QString("white-noise"));
+
         // 5. Load Main.qml and exercise Dhyana Audio Sanctum tabs & app switcher in both desktop and half-screen sizes
         QQmlApplicationEngine engine;
         engine.rootContext()->setContextProperty("backend", &backend);

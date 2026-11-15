@@ -3005,6 +3005,32 @@ ApplicationWindow {
                                     clip: true
                                     spacing: 4
                                     model: backend.blanketSounds
+                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                    property real lastScrollY: 0
+                                    property bool restoringScroll: false
+
+                                    function captureScroll() {
+                                        lastScrollY = contentY;
+                                    }
+
+                                    onContentYChanged: {
+                                        if (!restoringScroll && (moving || flicking || dragging)) {
+                                            lastScrollY = contentY;
+                                        }
+                                    }
+
+                                    onModelChanged: {
+                                        const target = Math.min(lastScrollY, Math.max(0, contentHeight - height));
+                                        if (target > 0) {
+                                            restoringScroll = true;
+                                            Qt.callLater(function() {
+                                                const maxY = Math.max(0, blanketSoundListView.contentHeight - blanketSoundListView.height);
+                                                blanketSoundListView.contentY = Math.min(blanketSoundListView.lastScrollY, maxY);
+                                                blanketSoundListView.restoringScroll = false;
+                                            });
+                                        }
+                                    }
 
                                     delegate: Rectangle {
                                         width: blanketSoundListView.width
@@ -3039,7 +3065,10 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.blanketToggleSound(modelData.id)
+                                                    onClicked: {
+                                                        blanketSoundListView.captureScroll();
+                                                        backend.blanketToggleSound(modelData.id);
+                                                    }
                                                 }
                                             }
 
@@ -3056,7 +3085,10 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.blanketToggleSound(modelData.id)
+                                                    onClicked: {
+                                                        blanketSoundListView.captureScroll();
+                                                        backend.blanketToggleSound(modelData.id);
+                                                    }
                                                 }
                                             }
 
@@ -3096,7 +3128,10 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.blanketSetSoundVolume(modelData.id, modelData.volume - 10)
+                                                    onClicked: {
+                                                        blanketSoundListView.captureScroll();
+                                                        backend.blanketSetSoundVolume(modelData.id, modelData.volume - 10);
+                                                    }
                                                 }
                                             }
 
@@ -3120,12 +3155,14 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: function(mouse) {
+                                                    onPressed: function(mouse) {
+                                                        blanketSoundListView.captureScroll();
                                                         const pct = Math.round(Math.max(0, Math.min(1, mouse.x / soundVolBar.width)) * 100);
                                                         backend.blanketSetSoundVolume(modelData.id, pct);
                                                     }
                                                     onPositionChanged: function(mouse) {
                                                         if (pressed) {
+                                                            blanketSoundListView.captureScroll();
                                                             const pct = Math.round(Math.max(0, Math.min(1, mouse.x / soundVolBar.width)) * 100);
                                                             backend.blanketSetSoundVolume(modelData.id, pct);
                                                         }
@@ -3152,7 +3189,10 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.blanketSetSoundVolume(modelData.id, modelData.volume + 10)
+                                                    onClicked: {
+                                                        blanketSoundListView.captureScroll();
+                                                        backend.blanketSetSoundVolume(modelData.id, modelData.volume + 10);
+                                                    }
                                                 }
                                             }
 

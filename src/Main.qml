@@ -572,6 +572,50 @@ ApplicationWindow {
         onActivated: backend.selectPrevious()
     }
 
+    // Dhyana Cliamp Audio Sanctum Seek & Transport Shortcuts
+    Shortcut {
+        sequence: "Left"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampSeekRelative(-5)
+    }
+    Shortcut {
+        sequence: "Right"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampSeekRelative(5)
+    }
+    Shortcut {
+        sequence: "Shift+Left"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampSeekRelative(-15)
+    }
+    Shortcut {
+        sequence: "Shift+Right"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampSeekRelative(15)
+    }
+    Shortcut {
+        sequence: "Space"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampTogglePlay()
+    }
+    Shortcut {
+        sequence: "N"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampNext()
+    }
+    Shortcut {
+        sequence: "P"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && win.dhyanaVisible && win.dhyanaTab === "audio" && backend.activeAudioApp === "cliamp"
+        onActivated: backend.cliampPrev()
+    }
+
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
@@ -1952,7 +1996,7 @@ ApplicationWindow {
                             // Cliamp Now Playing & Transport Deck
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 118
+                                Layout.preferredHeight: 122
                                 color: "#14141a"
                                 radius: Math.min(4, theme.radius)
                                 border.color: backend.cliampState === "playing" ? theme.accent : "#282834"
@@ -1961,7 +2005,7 @@ ApplicationWindow {
                                 ColumnLayout {
                                     anchors.fill: parent
                                     anchors.margins: 10
-                                    spacing: 5
+                                    spacing: 6
 
                                     // Row 1: Track Title, Artist, Daemon controls
                                     RowLayout {
@@ -2007,82 +2051,294 @@ ApplicationWindow {
                                             font.bold: true
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            text: backend.cliampRunning ? qsTr("Restart") : qsTr("Start Daemon")
-                                            onClicked: backend.startCliampDaemon(backend.cliampProvider)
-                                        }
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: restartText.implicitWidth + 18
+                                            color: restartHover.containsMouse ? "#262634" : "#1c1c24"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: "#323240"
+                                            border.width: 1
 
-                                        Button {
-                                            visible: backend.cliampRunning
-                                            focusPolicy: Qt.NoFocus
-                                            flat: true
-                                            text: qsTr("Stop Daemon")
-                                            onClicked: backend.stopCliampDaemon()
-                                        }
-                                    }
+                                            Text {
+                                                id: restartText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampRunning ? qsTr("Restart") : qsTr("Start Daemon")
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
 
-                                    // Row 2: Track Progress Bar
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 5
-                                        color: "#22222c"
-                                        radius: 3
+                                            MouseArea {
+                                                id: restartHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.startCliampDaemon(backend.cliampProvider)
+                                            }
+                                        }
 
                                         Rectangle {
-                                            width: backend.cliampDurationSecs > 0
-                                                   ? Math.min(parent.width, Math.max(0, (backend.cliampPositionSecs / backend.cliampDurationSecs) * parent.width))
-                                                   : 0
-                                            height: parent.height
-                                            color: theme.accent
-                                            radius: 3
+                                            visible: backend.cliampRunning
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: stopDaemonText.implicitWidth + 18
+                                            color: stopDaemonHover.containsMouse ? "#2c1e24" : "#1c1c24"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: stopDaemonHover.containsMouse ? "#ff6b6b" : "#323240"
+                                            border.width: 1
+
+                                            Text {
+                                                id: stopDaemonText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Stop Daemon")
+                                                color: stopDaemonHover.containsMouse ? "#ff8a8a" : "#b4b4c0"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+
+                                            MouseArea {
+                                                id: stopDaemonHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.stopCliampDaemon()
+                                            }
                                         }
                                     }
 
-                                    // Row 3: Transport Controls + Shuffle/Repeat + Volume dB Slider
+                                    // Row 2: Interactive Click & Drag Track Seek Bar
+                                    Item {
+                                        id: cliampSeekBar
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 14
+
+                                        property bool dragging: false
+                                        property real dragRatio: 0.0
+                                        readonly property real liveRatio: backend.cliampDurationSecs > 0
+                                            ? Math.min(1.0, Math.max(0.0, backend.cliampPositionSecs / backend.cliampDurationSecs))
+                                            : 0.0
+                                        readonly property real displayRatio: dragging ? dragRatio : liveRatio
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width
+                                            height: (seekMouse.containsMouse || cliampSeekBar.dragging) ? 7 : 5
+                                            color: "#22222c"
+                                            radius: height / 2
+
+                                            Rectangle {
+                                                width: cliampSeekBar.displayRatio * parent.width
+                                                height: parent.height
+                                                color: theme.accent
+                                                radius: height / 2
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            visible: backend.cliampDurationSecs > 0 && (seekMouse.containsMouse || cliampSeekBar.dragging)
+                                            width: 12
+                                            height: 12
+                                            radius: 6
+                                            color: theme.accent
+                                            border.color: "#0e0e10"
+                                            border.width: 1
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            x: Math.max(0, Math.min(parent.width - width, (cliampSeekBar.displayRatio * parent.width) - (width / 2)))
+                                        }
+
+                                        MouseArea {
+                                            id: seekMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            enabled: backend.cliampDurationSecs > 0
+                                            cursorShape: backend.cliampDurationSecs > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+
+                                            function ratioFor(x) {
+                                                return Math.max(0.0, Math.min(1.0, x / Math.max(1, cliampSeekBar.width)));
+                                            }
+
+                                            onPressed: function(mouse) {
+                                                cliampSeekBar.dragging = true;
+                                                cliampSeekBar.dragRatio = ratioFor(mouse.x);
+                                            }
+                                            onPositionChanged: function(mouse) {
+                                                if (cliampSeekBar.dragging) {
+                                                    cliampSeekBar.dragRatio = ratioFor(mouse.x);
+                                                }
+                                            }
+                                            onReleased: function(mouse) {
+                                                const r = ratioFor(mouse.x);
+                                                cliampSeekBar.dragging = false;
+                                                if (backend.cliampDurationSecs > 0) {
+                                                    backend.cliampSeekAbsolute(Math.round(r * backend.cliampDurationSecs));
+                                                }
+                                            }
+                                            onCanceled: cliampSeekBar.dragging = false
+                                        }
+                                    }
+
+                                    // Row 3: Uniform Transport Controls + Shuffle/Repeat + Volume dB Slider
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            text: qsTr("⏮ Prev")
-                                            onClicked: backend.cliampPrev()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: prevBtnText.implicitWidth + 16
+                                            color: prevHover.containsMouse ? "#262634" : "#1c1c24"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: prevBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: qsTr("⏮ Prev")
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: prevHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampPrev()
+                                            }
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            highlighted: backend.cliampState === "playing"
-                                            text: backend.cliampState === "playing" ? qsTr("⏸ Pause") : qsTr("▶ Play")
-                                            onClicked: backend.cliampTogglePlay()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: playBtnText.implicitWidth + 18
+                                            color: backend.cliampState === "playing" ? theme.accent : (playHover.containsMouse ? "#262634" : "#1c1c24")
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: backend.cliampState === "playing" ? theme.accent : "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: playBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampState === "playing" ? qsTr("⏸ Pause") : qsTr("▶ Play")
+                                                color: backend.cliampState === "playing" ? theme.accentForeground : "#f4f4f6"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: playHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampTogglePlay()
+                                            }
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            text: qsTr("⏭ Next")
-                                            onClicked: backend.cliampNext()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: nextBtnText.implicitWidth + 16
+                                            color: nextHover.containsMouse ? "#262634" : "#1c1c24"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: nextBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: qsTr("⏭ Next")
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: nextHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampNext()
+                                            }
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            flat: true
-                                            text: qsTr("⏹ Stop")
-                                            onClicked: backend.cliampStop()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: stopBtnText.implicitWidth + 16
+                                            color: stopHover.containsMouse ? "#262634" : "#1c1c24"
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: stopBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: qsTr("⏹ Stop")
+                                                color: "#b4b4c0"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: stopHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampStop()
+                                            }
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            flat: !backend.cliampShuffle
-                                            highlighted: backend.cliampShuffle
-                                            text: backend.cliampShuffle ? qsTr("Shuffle: ON") : qsTr("Shuffle")
-                                            onClicked: backend.cliampToggleShuffle()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: shuffleBtnText.implicitWidth + 16
+                                            color: backend.cliampShuffle ? theme.accent : (shuffleHover.containsMouse ? "#262634" : "#1c1c24")
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: backend.cliampShuffle ? theme.accent : "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: shuffleBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampShuffle ? qsTr("Shuffle: ON") : qsTr("Shuffle")
+                                                color: backend.cliampShuffle ? theme.accentForeground : "#b4b4c0"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: shuffleHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampToggleShuffle()
+                                            }
                                         }
 
-                                        Button {
-                                            focusPolicy: Qt.NoFocus
-                                            flat: true
-                                            text: qsTr("Repeat: %1").arg(backend.cliampRepeat)
-                                            onClicked: backend.cliampCycleRepeat()
+                                        Rectangle {
+                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: repeatBtnText.implicitWidth + 16
+                                            color: backend.cliampRepeat !== "Off" ? "#242436" : (repeatHover.containsMouse ? "#262634" : "#1c1c24")
+                                            radius: Math.min(4, theme.radius)
+                                            border.color: backend.cliampRepeat !== "Off" ? theme.accent : "#323240"
+                                            border.width: 1
+                                            Text {
+                                                id: repeatBtnText
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Repeat: %1").arg(backend.cliampRepeat)
+                                                color: backend.cliampRepeat !== "Off" ? theme.accent : "#b4b4c0"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                            }
+                                            MouseArea {
+                                                id: repeatHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.cliampCycleRepeat()
+                                            }
+                                        }
+
+                                        Text {
+                                            visible: win.width >= 900
+                                            textFormat: Text.PlainText
+                                            text: qsTr("←/→ ±5s")
+                                            color: "#6a6a78"
+                                            font.pixelSize: 10
                                         }
 
                                         Item { Layout.fillWidth: true }

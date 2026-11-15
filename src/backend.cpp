@@ -4683,6 +4683,46 @@ bool Backend::cliampSetVolume(int db) {
     return ok;
 }
 
+bool Backend::cliampSeekRelative(int deltaSecs) {
+    if (deltaSecs == 0)
+        return true;
+    if (!m_cliampRunning && !startCliampDaemon())
+        return false;
+
+    const int basePos = m_cliampPositionSecs;
+    QVariantMap params;
+    params[QStringLiteral("value")] = deltaSecs;
+    const bool ok = sendCliampOperation(QStringLiteral("seek"), params);
+    if (ok) {
+        int nextPos = std::max(0, basePos + deltaSecs);
+        if (m_cliampDurationSecs > 0)
+            nextPos = std::min(m_cliampDurationSecs, nextPos);
+        m_cliampPositionSecs = nextPos;
+        emit audioChanged();
+        setStatusMessage(tr("Seek %1%2s (%3)").arg(deltaSecs > 0 ? "+" : "").arg(deltaSecs).arg(formatDurationClock(nextPos)));
+    }
+    return ok;
+}
+
+bool Backend::cliampSeekAbsolute(int targetSecs) {
+    if (!m_cliampRunning && !startCliampDaemon())
+        return false;
+
+    int clamped = std::max(0, targetSecs);
+    if (m_cliampDurationSecs > 0)
+        clamped = std::min(m_cliampDurationSecs, clamped);
+
+    QVariantMap params;
+    params[QStringLiteral("value")] = clamped;
+    const bool ok = sendCliampOperation(QStringLiteral("seek.absolute"), params);
+    if (ok) {
+        m_cliampPositionSecs = clamped;
+        emit audioChanged();
+        setStatusMessage(tr("Seek to %1").arg(formatDurationClock(clamped)));
+    }
+    return ok;
+}
+
 bool Backend::cliampToggleShuffle() {
     QVariantMap params;
     params[QStringLiteral("name")] = QStringLiteral("toggle");

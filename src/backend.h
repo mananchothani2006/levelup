@@ -261,6 +261,8 @@ public:
     Q_INVOKABLE bool cliampPrev();
     Q_INVOKABLE bool cliampStop();
     Q_INVOKABLE bool cliampSetVolume(int db);
+    Q_INVOKABLE bool cliampSeekRelative(int deltaSecs);
+    Q_INVOKABLE bool cliampSeekAbsolute(int targetSecs);
     Q_INVOKABLE bool cliampToggleShuffle();
     Q_INVOKABLE bool cliampCycleRepeat();
     Q_INVOKABLE bool cliampLoadPlaylist(const QString &playlistName);

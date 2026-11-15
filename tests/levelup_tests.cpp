@@ -2267,6 +2267,7 @@ private slots:
         QString mockPath = QStringLiteral("spotify:track:18YHbIhrleUkKKj2DvEp79");
         QString mockPlaylist = QStringLiteral("local:Recently Played");
         int mockVol = 0;
+        int mockPosition = 84;
         bool mockShuffle = false;
         QString mockRepeat = QStringLiteral("Off");
         int lastPlayedIndex = -1;
@@ -2336,6 +2337,10 @@ private slots:
                                 mockPath = QStringLiteral("spotify:track:18YHbIhrleUkKKj2DvEp79");
                             } else if (op == "volume") {
                                 mockVol = params.value("value").toInt();
+                            } else if (op == "seek") {
+                                mockPosition = qBound(0, mockPosition + params.value("value").toInt(), 303);
+                            } else if (op == "seek.absolute") {
+                                mockPosition = qBound(0, params.value("value").toInt(), 303);
                             } else if (op == "shuffle") {
                                 mockShuffle = !mockShuffle;
                             } else if (op == "repeat") {
@@ -2424,7 +2429,7 @@ private slots:
                             snap["playlist"] = mockPlaylist;
                             snap["index"] = 0;
                             snap["total"] = 2;
-                            snap["position"] = 84;
+                            snap["position"] = mockPosition;
                             snap["volume"] = mockVol;
                             snap["shuffle"] = mockShuffle;
                             snap["repeat"] = mockRepeat;
@@ -2520,6 +2525,17 @@ private slots:
         QCOMPARE(backend.cliampVolumeDb(), -30);
         QVERIFY(backend.cliampSetVolume(15));
         QCOMPARE(backend.cliampVolumeDb(), 6);
+
+        // Relative & absolute seeking (keyboard ±5s/±15s and click/drag on progress bar)
+        QCOMPARE(backend.cliampPositionSecs(), 84);
+        QVERIFY(backend.cliampSeekRelative(10));
+        QCOMPARE(backend.cliampPositionSecs(), 94);
+        QVERIFY(backend.cliampSeekRelative(-15));
+        QCOMPARE(backend.cliampPositionSecs(), 79);
+        QVERIFY(backend.cliampSeekAbsolute(210));
+        QCOMPARE(backend.cliampPositionSecs(), 210);
+        QVERIFY(backend.cliampSeekAbsolute(999)); // clamps to duration 303
+        QCOMPARE(backend.cliampPositionSecs(), 303);
 
         // Shuffle & Repeat cycle
         QVERIFY(backend.cliampToggleShuffle());

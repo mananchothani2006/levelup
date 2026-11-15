@@ -2269,12 +2269,20 @@ private slots:
         int mockVol = 0;
         bool mockShuffle = false;
         QString mockRepeat = QStringLiteral("Off");
+        int lastPlayedIndex = -1;
+        QString lastLoadedProviderPlaylist;
         QStringList recordedOps;
+        QString pendingJobOp;
+        QJsonObject pendingJobParams;
 
         QThread serverThread;
         QObject serverWorker;
         serverWorker.moveToThread(&serverThread);
         QLocalServer *server = nullptr;
+        auto cleanupThread = qScopeGuard([&]() {
+            serverThread.quit();
+            serverThread.wait();
+        });
 
         QObject::connect(&serverThread, &QThread::started, &serverWorker, [&]() {
             server = new QLocalServer(&serverWorker);
@@ -2289,6 +2297,29 @@ private slots:
                             const QString op = req.value("operation").toString();
                             const QJsonObject params = req.value("params").toObject();
                             recordedOps.append(op);
+                            if (op == "provider.playlists" || op == "provider.tracks" || op == "provider.load") {
+                                pendingJobOp = op;
+                                pendingJobParams = params;
+                                if (op == "provider.load") {
+                                    lastLoadedProviderPlaylist = params.value("playlist").toString();
+                                    lastPlayedIndex = params.value("index").toInt(0);
+                                    mockPlaylist = params.value("provider").toString() + QStringLiteral(":") + lastLoadedProviderPlaylist;
+                                    mockState = QStringLiteral("playing");
+                                    mockTitle = QString("Bollywood Song #%1").arg(lastPlayedIndex + 1);
+                                    mockPath = QString("spotify:track:bolly_%1").arg(lastPlayedIndex + 1);
+                                }
+                                QJsonObject jobObj;
+                                jobObj["id"] = QStringLiteral("job-mock-1");
+                                jobObj["state"] = QStringLiteral("queued");
+                                QJsonObject resp;
+                                resp["version"] = 2;
+                                resp["id"] = QStringLiteral("cliamp");
+                                resp["ok"] = true;
+                                resp["job"] = jobObj;
+                                client->write(QJsonDocument(resp).toJson(QJsonDocument::Compact) + '\n');
+                                client->flush();
+                                return;
+                            }
                             if (op == "toggle") {
                                 mockState = (mockState == "playing") ? QStringLiteral("paused") : QStringLiteral("playing");
                             } else if (op == "play") {
@@ -2314,8 +2345,70 @@ private slots:
                                 mockPlaylist = QStringLiteral("local:") + params.value("playlist").toString();
                             } else if (op == "queue") {
                                 mockPath = params.value("path").toString();
+                            } else if (op == "queue.play") {
+                                lastPlayedIndex = params.value("index").toInt(-1);
+                                mockState = QStringLiteral("playing");
+                                mockTitle = QString("Bollywood Song #%1").arg(lastPlayedIndex + 1);
+                                mockPath = QString("spotify:track:bolly_%1").arg(lastPlayedIndex + 1);
                             }
                             client->write("{\"ok\":true}\n");
+                            client->flush();
+                        } else if (method == "job.get") {
+                            QJsonObject resultObj;
+                            resultObj["ok"] = true;
+                            if (pendingJobOp == "provider.playlists") {
+                                QJsonArray pls;
+                                QJsonObject p1;
+                                p1["id"] = QStringLiteral("collection:tracks");
+                                p1["name"] = QStringLiteral("Your Music");
+                                p1["section"] = QStringLiteral("Playlists");
+                                p1["track_count"] = 645;
+                                pls.append(p1);
+
+                                QJsonObject p2;
+                                p2["id"] = QStringLiteral("spotify:playlist:manan_bollywood");
+                                p2["name"] = QStringLiteral("Manan bollywood");
+                                p2["section"] = QStringLiteral("Playlists");
+                                p2["track_count"] = 650;
+                                pls.append(p2);
+
+                                resultObj["provider"] = pendingJobParams.value("provider").toString("spotify");
+                                resultObj["playlists"] = pls;
+                                resultObj["total"] = 2;
+                            } else if (pendingJobOp == "provider.tracks") {
+                                const int offset = pendingJobParams.value("offset").toInt(0);
+                                const int total = 650; // Simulate a 650-song Spotify playlist across 4 pages of 200
+                                const int count = qMax(0, qMin(200, total - offset));
+                                QJsonArray tracksArr;
+                                for (int i = 0; i < count; ++i) {
+                                    const int num = offset + i + 1;
+                                    QJsonObject t;
+                                    t["path"] = QString("spotify:track:bolly_%1").arg(num);
+                                    t["title"] = QString("Bollywood Song #%1").arg(num);
+                                    t["artist"] = QStringLiteral("Arijit Singh, Pritam");
+                                    t["album"] = QStringLiteral("Bollywood Hits");
+                                    t["duration_secs"] = 215;
+                                    tracksArr.append(t);
+                                }
+                                resultObj["provider"] = pendingJobParams.value("provider").toString("spotify");
+                                resultObj["playlist"] = pendingJobParams.value("playlist").toString();
+                                resultObj["tracks"] = tracksArr;
+                                resultObj["total"] = total;
+                            } else if (pendingJobOp == "provider.load") {
+                                resultObj["loaded"] = 650;
+                            }
+
+                            QJsonObject jobObj;
+                            jobObj["id"] = req.value("job_id").toString();
+                            jobObj["state"] = QStringLiteral("succeeded");
+                            jobObj["result"] = resultObj;
+
+                            QJsonObject resp;
+                            resp["version"] = 2;
+                            resp["id"] = QStringLiteral("cliamp");
+                            resp["ok"] = true;
+                            resp["job"] = jobObj;
+                            client->write(QJsonDocument(resp).toJson(QJsonDocument::Compact) + '\n');
                             client->flush();
                         } else if (method == "state.get") {
                             QJsonObject track;
@@ -2347,29 +2440,73 @@ private slots:
                     });
                 }
             });
-        });
+        }, Qt::DirectConnection);
 
         serverThread.start();
         QTRY_VERIFY(QFileInfo::exists(sockPath));
 
         Backend backend(dir.filePath("levelup.db"));
 
-        // Verify playlists and track parsing
-        QCOMPARE(backend.cliampPlaylists().size(), 3); // Recently Played, Favorites, FocusFlow
+        // Wait for initial async Spotify provider.playlists job to complete
+        QTRY_COMPARE(backend.cliampPlaylists().size(), 5); // 2 Spotify (Your Music, Manan bollywood) + 3 Local (Recently Played, Favorites, FocusFlow)
+
+        // Verify local playlist tracks ("Recently Played" is selected initially)
         QCOMPARE(backend.cliampTracks().size(), 2);
         QCOMPARE(backend.cliampTracks().at(0).toMap().value("title").toString(), QString("Zara Sa"));
         QCOMPARE(backend.cliampTracks().at(0).toMap().value("source").toString(), QString("SPOTIFY"));
         QCOMPARE(backend.cliampTracks().at(0).toMap().value("durationLabel").toString(), QString("05:03"));
         QCOMPARE(backend.cliampTracks().at(1).toMap().value("source").toString(), QString("STREAM"));
 
-        // Switch playlist selection to FocusFlow
+        // Switch playlist selection to local FocusFlow
         backend.setSelectedCliampPlaylist("FocusFlow");
         QCOMPARE(backend.cliampTracks().size(), 1);
         QCOMPARE(backend.cliampTracks().at(0).toMap().value("title").toString(), QString("Deep Work Synth"));
         QCOMPARE(backend.cliampTracks().at(0).toMap().value("source").toString(), QString("LOCAL"));
 
+        // Now click the 650-song Spotify playlist "Manan bollywood" -> verify multi-page pagination (200+200+200+50 = 650 songs!)
+        backend.selectCliampPlaylist("spotify:playlist:manan_bollywood", "Manan bollywood", "spotify", false);
+        QTRY_COMPARE(backend.cliampTotalTrackCount(), 650);
+        QCOMPARE(backend.cliampTracks().size(), 650);
+        QCOMPARE(backend.cliampTracks().first().toMap().value("title").toString(), QString("Bollywood Song #1"));
+        QCOMPARE(backend.cliampTracks().last().toMap().value("title").toString(), QString("Bollywood Song #650"));
+        QCOMPARE(backend.cliampTracks().last().toMap().value("rawIndex").toInt(), 649);
+
+        // Test playlist & song search filtering while preserving rawIndex
+        backend.setCliampPlaylistFilter("bollywood");
+        QCOMPARE(backend.cliampPlaylists().size(), 1);
+        QCOMPARE(backend.cliampPlaylists().first().toMap().value("name").toString(), QString("Manan bollywood"));
+        backend.setCliampPlaylistFilter("");
+        QCOMPARE(backend.cliampPlaylists().size(), 5);
+
+        backend.setCliampTrackFilter("Song #649");
+        QCOMPARE(backend.cliampTracks().size(), 1);
+        const QVariantMap filteredSong = backend.cliampTracks().first().toMap();
+        QCOMPARE(filteredSong.value("title").toString(), QString("Bollywood Song #649"));
+        QCOMPARE(filteredSong.value("rawIndex").toInt(), 648);
+
+        // Clicking song #649 (rawIndex 648) in a not-yet-loaded Spotify playlist triggers provider.load at index 648!
+        QVERIFY(backend.cliampPlayPlaylistTrack(
+            filteredSong.value("rawIndex").toInt(),
+            filteredSong.value("path").toString(),
+            filteredSong.value("title").toString(),
+            filteredSong.value("artist").toString()
+        ));
+        QTRY_COMPARE(backend.cliampLoading(), false);
+        QCOMPARE(lastLoadedProviderPlaylist, QString("spotify:playlist:manan_bollywood"));
+        QCOMPARE(lastPlayedIndex, 648);
+        QCOMPARE(backend.cliampTitle(), QString("Bollywood Song #649"));
+
+        // Clear track filter -> all 650 songs visible again; clicking song #520 (rawIndex 519) now uses fast queue.play!
+        backend.setCliampTrackFilter("");
+        QCOMPARE(backend.cliampTracks().size(), 650);
+        QVERIFY(backend.cliampPlayPlaylistTrack(519, "spotify:track:bolly_520", "Bollywood Song #520", "Arijit Singh"));
+        QCOMPARE(lastPlayedIndex, 519);
+        QCOMPARE(backend.cliampTitle(), QString("Bollywood Song #520"));
+
         // Test transport & audio controls over Unix socket
         QVERIFY(backend.cliampRunning());
+        QCOMPARE(backend.cliampState(), QString("playing"));
+        QVERIFY(backend.cliampTogglePlay());
         QCOMPARE(backend.cliampState(), QString("paused"));
         QVERIFY(backend.cliampTogglePlay());
         QCOMPARE(backend.cliampState(), QString("playing"));

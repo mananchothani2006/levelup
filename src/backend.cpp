@@ -3755,8 +3755,18 @@ void Backend::initAudioSanctum() {
 
     loadBlanketStateFromGSettings();
     rebuildBlanketSoundModels();
+
+    m_cliampJobTimer.setInterval(80);
+    connect(&m_cliampJobTimer, &QTimer::timeout, this, &Backend::pollCliampPendingJob);
+
+    m_cliampProvider = QStringLiteral("local");
     reloadCliampPlaylistsAndTracks();
+
     pollCliampSocketState();
+    if (m_cliampRunning) {
+        m_cliampProvider = QStringLiteral("spotify");
+        refreshCliampProviderPlaylists();
+    }
 
     m_audioPollTimer.setInterval(1500);
     connect(&m_audioPollTimer, &QTimer::timeout, this, &Backend::pollCliampSocketState);
@@ -3812,13 +3822,111 @@ int Backend::blanketActiveSoundCount() const {
     return count;
 }
 
+void Backend::setCliampProvider(const QString &provider) {
+    QString clean = provider.trimmed().toLower();
+    if (clean != "spotify" && clean != "cliamp" && clean != "local")
+        clean = QStringLiteral("spotify");
+    if (m_cliampProvider == clean && !m_allCliampPlaylists.isEmpty())
+        return;
+
+    m_cliampProvider = clean;
+    m_cliampPlaylistFilter.clear();
+    m_cliampTrackFilter.clear();
+    if (clean == "local") {
+        m_cliampLoading = false;
+        m_cliampLoadingStatus.clear();
+        reloadCliampPlaylistsAndTracks();
+        emit audioChanged();
+        return;
+    }
+
+    if (m_cachedProviderPlaylists.contains(clean) && !m_cachedProviderPlaylists.value(clean).isEmpty()) {
+        m_allCliampPlaylists = m_cachedProviderPlaylists.value(clean);
+        applyCliampFilters();
+        emit audioChanged();
+        if (!m_allCliampPlaylists.isEmpty()) {
+            const QVariantMap firstPl = m_allCliampPlaylists.first().toMap();
+            selectCliampPlaylist(firstPl.value("id").toString(), firstPl.value("name").toString(), clean, false);
+        }
+        return;
+    }
+
+    refreshCliampProviderPlaylists();
+}
+
+void Backend::setCliampPlaylistFilter(const QString &filter) {
+    if (m_cliampPlaylistFilter == filter)
+        return;
+    m_cliampPlaylistFilter = filter;
+    applyCliampFilters();
+    emit audioChanged();
+}
+
+void Backend::setCliampTrackFilter(const QString &filter) {
+    if (m_cliampTrackFilter == filter)
+        return;
+    m_cliampTrackFilter = filter;
+    applyCliampFilters();
+    emit audioChanged();
+}
+
 void Backend::setSelectedCliampPlaylist(const QString &playlistName) {
     const QString clean = playlistName.trimmed();
-    if (clean.isEmpty() || m_selectedCliampPlaylist == clean)
+    if (clean.isEmpty())
         return;
+    // Look up matching playlist ID if present in m_allCliampPlaylists
+    for (const QVariant &v : m_allCliampPlaylists) {
+        const QVariantMap m = v.toMap();
+        if (m.value("name").toString().compare(clean, Qt::CaseInsensitive) == 0
+            || m.value("id").toString().compare(clean, Qt::CaseInsensitive) == 0) {
+            selectCliampPlaylist(m.value("id").toString(), m.value("name").toString(), m.value("provider").toString(), false);
+            return;
+        }
+    }
     m_selectedCliampPlaylist = clean;
+    m_selectedCliampPlaylistId = clean;
     reloadCliampPlaylistsAndTracks();
     emit audioChanged();
+}
+
+static QVariantMap buildTrackItemMap(int rawIndex,
+                                     const QString &title,
+                                     const QString &artist,
+                                     const QString &album,
+                                     const QString &path,
+                                     int durationSecs,
+                                     const QString &activePath) {
+    QString cleanTitle = title.trimmed();
+    if (cleanTitle.isEmpty()) {
+        if (path.startsWith(QStringLiteral("spotify:track:"))) {
+            cleanTitle = QString("Spotify Track (%1)").arg(path.mid(14, 8));
+        } else {
+            const QString base = QFileInfo(path).completeBaseName();
+            cleanTitle = base.isEmpty() ? path : base;
+        }
+    }
+
+    QString source = QStringLiteral("LOCAL");
+    if (path.startsWith(QStringLiteral("spotify:"))) {
+        source = QStringLiteral("SPOTIFY");
+    } else if (path.startsWith(QStringLiteral("http://")) || path.startsWith(QStringLiteral("https://"))) {
+        source = QStringLiteral("STREAM");
+    } else if (path.startsWith(QStringLiteral("yt:")) || path.contains(QStringLiteral("youtube.com"))) {
+        source = QStringLiteral("YOUTUBE");
+    }
+
+    QVariantMap item;
+    item["rawIndex"] = rawIndex;
+    item["index"] = rawIndex + 1;
+    item["title"] = cleanTitle;
+    item["artist"] = artist.trimmed().isEmpty() ? QStringLiteral("Unknown Artist") : artist.trimmed();
+    item["album"] = album.trimmed();
+    item["path"] = path;
+    item["durationSecs"] = durationSecs;
+    item["durationLabel"] = durationSecs > 0 ? Backend::formatDurationClock(durationSecs) : QStringLiteral("--:--");
+    item["source"] = source;
+    item["isPlaying"] = (!activePath.isEmpty() && path == activePath);
+    return item;
 }
 
 static QVariantList parseCliampTomlEntries(const QString &filePath, const QString &activePath) {
@@ -3834,7 +3942,7 @@ static QVariantList parseCliampTomlEntries(const QString &filePath, const QStrin
     static const QRegularExpression kKvRegex(QStringLiteral(R"(^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$)"));
 
     const QStringList blocks = content.split(kBlockSplit, Qt::SkipEmptyParts);
-    int idx = 0;
+    int rawIdx = 0;
     for (const QString &block : blocks) {
         if (!block.contains('='))
             continue;
@@ -3871,53 +3979,79 @@ static QVariantList parseCliampTomlEntries(const QString &filePath, const QStrin
         if (path.isEmpty() && title.isEmpty())
             continue;
 
-        idx += 1;
-        if (title.isEmpty())
-            title = QFileInfo(path).completeBaseName().isEmpty() ? path : QFileInfo(path).completeBaseName();
-
-        QString source = QStringLiteral("LOCAL");
-        if (path.startsWith(QStringLiteral("spotify:"))) {
-            source = QStringLiteral("SPOTIFY");
-        } else if (path.startsWith(QStringLiteral("http://")) || path.startsWith(QStringLiteral("https://"))) {
-            source = QStringLiteral("STREAM");
-        } else if (path.startsWith(QStringLiteral("yt:")) || path.contains(QStringLiteral("youtube.com"))) {
-            source = QStringLiteral("YOUTUBE");
-        }
-
-        QVariantMap item;
-        item["index"] = idx;
-        item["title"] = title;
-        item["artist"] = artist.isEmpty() ? QStringLiteral("Unknown Artist") : artist;
-        item["album"] = album;
-        item["path"] = path;
-        item["durationSecs"] = durationSecs;
-        item["durationLabel"] = durationSecs > 0 ? Backend::formatDurationClock(durationSecs) : QStringLiteral("--:--");
-        item["source"] = source;
-        item["isPlaying"] = (!activePath.isEmpty() && path == activePath);
-        out.append(item);
+        out.append(buildTrackItemMap(rawIdx, title, artist, album, path, durationSecs, activePath));
+        rawIdx += 1;
     }
     return out;
 }
 
+void Backend::applyCliampFilters() {
+    const QString plFilter = m_cliampPlaylistFilter.trimmed();
+    QVariantList filteredPlaylists;
+    for (const QVariant &v : m_allCliampPlaylists) {
+        QVariantMap m = v.toMap();
+        const QString id = m.value("id").toString();
+        const QString name = m.value("name").toString();
+        const QString section = m.value("section").toString();
+        m["isSelected"] = (id.compare(m_selectedCliampPlaylistId, Qt::CaseInsensitive) == 0
+                           || name.compare(m_selectedCliampPlaylist, Qt::CaseInsensitive) == 0);
+        if (!plFilter.isEmpty()
+            && !name.contains(plFilter, Qt::CaseInsensitive)
+            && !section.contains(plFilter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        filteredPlaylists.append(m);
+    }
+    m_cliampPlaylists = filteredPlaylists;
+
+    const QString trFilter = m_cliampTrackFilter.trimmed();
+    QVariantList filteredTracks;
+    for (const QVariant &v : m_allCliampTracks) {
+        QVariantMap m = v.toMap();
+        const QString path = m.value("path").toString();
+        m["isPlaying"] = (!m_cliampPath.isEmpty() && path == m_cliampPath);
+        if (!trFilter.isEmpty()) {
+            const QString title = m.value("title").toString();
+            const QString artist = m.value("artist").toString();
+            const QString album = m.value("album").toString();
+            if (!title.contains(trFilter, Qt::CaseInsensitive)
+                && !artist.contains(trFilter, Qt::CaseInsensitive)
+                && !album.contains(trFilter, Qt::CaseInsensitive)) {
+                continue;
+            }
+        }
+        filteredTracks.append(m);
+    }
+    m_cliampTracks = filteredTracks;
+}
+
 void Backend::reloadCliampPlaylistsAndTracks() {
+    if (m_cliampProvider != "local" && !m_allCliampPlaylists.isEmpty()) {
+        applyCliampFilters();
+        return;
+    }
+
     const QDir cfgDir(cliampConfigDir());
     const QString historyFile = cfgDir.filePath(QStringLiteral("history.toml"));
     const QVariantList recentTracks = parseCliampTomlEntries(historyFile, m_cliampPath);
 
     QVariantList playlists;
-    auto appendPlaylist = [&](const QString &name, int count) {
+    auto appendPlaylist = [&](const QString &name, int count, const QString &section) {
         QVariantMap pl;
+        pl["id"] = name;
         pl["name"] = name;
+        pl["provider"] = QStringLiteral("local");
+        pl["section"] = section;
         pl["trackCount"] = count;
         pl["isSelected"] = (name.compare(m_selectedCliampPlaylist, Qt::CaseInsensitive) == 0);
         playlists.append(pl);
     };
 
-    appendPlaylist(QStringLiteral("Recently Played"), recentTracks.size());
+    appendPlaylist(QStringLiteral("Recently Played"), recentTracks.size(), QStringLiteral("History"));
 
     const QString favFile = cfgDir.filePath(QStringLiteral("playlists/Favorites.toml"));
     const QVariantList favTracks = parseCliampTomlEntries(favFile, m_cliampPath);
-    appendPlaylist(QStringLiteral("Favorites"), favTracks.size());
+    appendPlaylist(QStringLiteral("Favorites"), favTracks.size(), QStringLiteral("Saved"));
 
     QDir plDir(cfgDir.filePath(QStringLiteral("playlists")));
     if (plDir.exists()) {
@@ -3929,35 +4063,428 @@ void Backend::reloadCliampPlaylistsAndTracks() {
                 continue;
             }
             const QVariantList customTracks = parseCliampTomlEntries(fi.absoluteFilePath(), m_cliampPath);
-            appendPlaylist(base, customTracks.size());
+            appendPlaylist(base, customTracks.size(), QStringLiteral("Local TOML"));
         }
     }
 
-    m_cliampPlaylists = playlists;
+    m_allCliampPlaylists = playlists;
+    m_cachedProviderPlaylists[QStringLiteral("local")] = playlists;
+
+    if (m_selectedCliampPlaylist.isEmpty() || m_cliampProvider == "local") {
+        bool found = false;
+        for (const QVariant &v : playlists) {
+            if (v.toMap().value("name").toString().compare(m_selectedCliampPlaylist, Qt::CaseInsensitive) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            m_selectedCliampPlaylist = QStringLiteral("Recently Played");
+            m_selectedCliampPlaylistId = QStringLiteral("Recently Played");
+        }
+    }
 
     if (m_selectedCliampPlaylist.compare(QStringLiteral("Recently Played"), Qt::CaseInsensitive) == 0) {
-        m_cliampTracks = recentTracks;
+        m_allCliampTracks = recentTracks;
     } else {
         const QString plPath = cfgDir.filePath(QString("playlists/%1.toml").arg(m_selectedCliampPlaylist));
-        m_cliampTracks = parseCliampTomlEntries(plPath, m_cliampPath);
+        m_allCliampTracks = parseCliampTomlEntries(plPath, m_cliampPath);
     }
+    applyCliampFilters();
 }
 
-void Backend::pollCliampSocketState() {
+QJsonObject Backend::sendCliampRpcRaw(const QJsonObject &requestObj, int timeoutMs) const {
     const QString sockPath = cliampSocketPath();
-    if (!QFileInfo::exists(sockPath)) {
-        const bool changed = m_cliampRunning || m_cliampState != "offline";
-        m_cliampRunning = false;
-        m_cliampState = QStringLiteral("offline");
-        if (changed) {
-            emit audioChanged();
-        }
-        return;
-    }
+    if (!QFileInfo::exists(sockPath))
+        return {};
 
     QLocalSocket sock;
     sock.connectToServer(sockPath);
-    if (!sock.waitForConnected(150)) {
+    if (!sock.waitForConnected(150))
+        return {};
+
+    const QByteArray payload = QJsonDocument(requestObj).toJson(QJsonDocument::Compact) + '\n';
+    sock.write(payload);
+    sock.flush();
+
+    QByteArray resp;
+    while (!resp.contains('\n')) {
+        if (!sock.waitForReadyRead(timeoutMs))
+            break;
+        resp.append(sock.readAll());
+    }
+    sock.disconnectFromServer();
+
+    const int nl = resp.indexOf('\n');
+    if (nl >= 0)
+        resp = resp.left(nl);
+    const QJsonDocument doc = QJsonDocument::fromJson(resp.trimmed());
+    return doc.isObject() ? doc.object() : QJsonObject();
+}
+
+bool Backend::submitCliampAsyncJob(const QString &operation, const QVariantMap &params, const QString &jobType) {
+    if (!QFileInfo::exists(cliampSocketPath())) {
+        if (!startCliampDaemon(m_cliampProvider == "local" ? QStringLiteral("spotify") : m_cliampProvider))
+            return false;
+    }
+
+    QJsonObject req;
+    req[QStringLiteral("version")] = 2;
+    req[QStringLiteral("id")] = QStringLiteral("cliamp");
+    req[QStringLiteral("method")] = QStringLiteral("operation.submit");
+    req[QStringLiteral("operation")] = operation;
+    req[QStringLiteral("params")] = QJsonObject::fromVariantMap(params);
+
+    const QJsonObject resp = sendCliampRpcRaw(req, 400);
+    if (resp.isEmpty())
+        return false;
+
+    const QJsonObject jobObj = resp.value(QStringLiteral("job")).toObject();
+    if (jobObj.isEmpty())
+        return resp.value(QStringLiteral("ok")).toBool(false);
+
+    QString state = jobObj.value(QStringLiteral("state")).toString();
+    if (state.isEmpty())
+        state = jobObj.value(QStringLiteral("status")).toString();
+    m_pendingCliampJobType = jobType;
+    if (state == "succeeded" || state == "failed" || state == "cancelled") {
+        m_pendingCliampJobId.clear();
+        m_cliampJobTimer.stop();
+        handleCliampJobResult(jobObj);
+        return (state == "succeeded");
+    }
+
+    m_pendingCliampJobId = jobObj.value(QStringLiteral("id")).toString();
+    m_cliampJobTimer.start();
+    return true;
+}
+
+void Backend::pollCliampPendingJob() {
+    if (m_pendingCliampJobId.isEmpty()) {
+        m_cliampJobTimer.stop();
+        return;
+    }
+
+    QJsonObject req;
+    req[QStringLiteral("version")] = 2;
+    req[QStringLiteral("id")] = QStringLiteral("cliamp");
+    req[QStringLiteral("method")] = QStringLiteral("job.get");
+    req[QStringLiteral("job_id")] = m_pendingCliampJobId;
+
+    const QJsonObject resp = sendCliampRpcRaw(req, 350);
+    if (resp.isEmpty())
+        return;
+
+    const QJsonObject jobObj = resp.value(QStringLiteral("job")).toObject();
+    QString state = jobObj.value(QStringLiteral("state")).toString();
+    if (state.isEmpty())
+        state = jobObj.value(QStringLiteral("status")).toString();
+    if (state == "queued" || state == "running" || state == "pending")
+        return;
+
+    m_pendingCliampJobId.clear();
+    m_cliampJobTimer.stop();
+    handleCliampJobResult(jobObj);
+}
+
+void Backend::handleCliampJobResult(const QJsonObject &jobObj) {
+    QString state = jobObj.value(QStringLiteral("state")).toString();
+    if (state.isEmpty())
+        state = jobObj.value(QStringLiteral("status")).toString();
+    const QJsonObject res = jobObj.value(QStringLiteral("result")).toObject();
+    const QString jobType = m_pendingCliampJobType;
+
+    if (state != "succeeded" || !res.value(QStringLiteral("ok")).toBool(true)) {
+        m_cliampLoading = false;
+        const QString errMsg = jobObj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+        m_cliampLoadingStatus = errMsg.isEmpty() ? tr("Provider request failed") : errMsg;
+        emit audioChanged();
+        return;
+    }
+
+    if (jobType == "playlists") {
+        const QJsonArray arr = res.value(QStringLiteral("playlists")).toArray();
+        QVariantList list;
+        for (const QJsonValue &val : arr) {
+            const QJsonObject po = val.toObject();
+            const QString id = po.value(QStringLiteral("id")).toString();
+            const QString name = po.value(QStringLiteral("name")).toString(id);
+            const QString prov = po.value(QStringLiteral("provider")).toString(m_pendingJobProvider);
+            const QString section = po.value(QStringLiteral("section")).toString();
+            const int count = po.value(QStringLiteral("track_count")).toInt(0);
+            if (id.isEmpty())
+                continue;
+            QVariantMap item;
+            item["id"] = id;
+            item["name"] = name;
+            item["provider"] = prov;
+            item["section"] = section;
+            item["trackCount"] = count;
+            item["isSelected"] = false;
+            list.append(item);
+        }
+
+        // Also include local playlists (Recently Played, Favorites, custom TOML) when in Spotify view
+        if (m_pendingJobProvider == "spotify") {
+            const QVariantList localPlaylists = m_cachedProviderPlaylists.value(QStringLiteral("local"));
+            for (const QVariant &lv : localPlaylists) {
+                list.append(lv);
+            }
+        }
+
+        m_allCliampPlaylists = list;
+        m_cachedProviderPlaylists[m_pendingJobProvider] = list;
+        m_cliampLoading = false;
+        m_cliampLoadingStatus = tr("%1 playlists loaded").arg(list.size());
+        applyCliampFilters();
+        emit audioChanged();
+
+        bool currentExists = false;
+        for (const QVariant &v : list) {
+            const QVariantMap m = v.toMap();
+            if (m.value("id").toString().compare(m_selectedCliampPlaylistId, Qt::CaseInsensitive) == 0
+                || m.value("name").toString().compare(m_selectedCliampPlaylist, Qt::CaseInsensitive) == 0) {
+                currentExists = true;
+                break;
+            }
+        }
+        if ((!currentExists || m_allCliampTracks.isEmpty()) && !list.isEmpty()) {
+            const QVariantMap firstPl = list.first().toMap();
+            selectCliampPlaylist(firstPl.value("id").toString(),
+                                 firstPl.value("name").toString(),
+                                 firstPl.value("provider").toString(),
+                                 false);
+        }
+        return;
+    }
+
+    if (jobType == "tracks") {
+        const int total = res.value(QStringLiteral("total")).toInt(0);
+        const QJsonArray arr = res.value(QStringLiteral("tracks")).toArray();
+
+        if (m_pendingTracksOffset == 0) {
+            m_allCliampTracks.clear();
+        }
+
+        int idxOffset = m_allCliampTracks.size();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QJsonObject to = arr.at(i).toObject();
+            const QString path = to.value(QStringLiteral("path")).toString();
+            const QString title = to.value(QStringLiteral("title")).toString();
+            const QString artist = to.value(QStringLiteral("artist")).toString();
+            const QString album = to.value(QStringLiteral("album")).toString();
+            const int dur = static_cast<int>(std::round(to.value(QStringLiteral("duration_secs")).toDouble(0.0)));
+            m_allCliampTracks.append(buildTrackItemMap(idxOffset + i, title, artist, album, path, dur, m_cliampPath));
+        }
+
+        applyCliampFilters();
+
+        // Automatically paginate next 200-song batch until all 600 / 1,000+ songs are loaded!
+        if (!arr.isEmpty() && m_allCliampTracks.size() < total) {
+            m_pendingTracksOffset = m_allCliampTracks.size();
+            m_cliampLoading = true;
+            m_cliampLoadingStatus = tr("Loading songs (%1 / %2)...")
+                .arg(m_allCliampTracks.size())
+                .arg(total);
+            emit audioChanged();
+
+            QVariantMap nextParams;
+            nextParams[QStringLiteral("provider")] = m_pendingJobProvider;
+            nextParams[QStringLiteral("playlist")] = m_pendingJobPlaylistId;
+            nextParams[QStringLiteral("offset")] = m_pendingTracksOffset;
+            nextParams[QStringLiteral("limit")] = 200;
+            submitCliampAsyncJob(QStringLiteral("provider.tracks"), nextParams, QStringLiteral("tracks"));
+            return;
+        }
+
+        const QString cacheKey = m_pendingJobProvider + QStringLiteral(":") + m_pendingJobPlaylistId;
+        m_cachedPlaylistTracks[cacheKey] = m_allCliampTracks;
+        m_cliampLoading = false;
+        m_cliampLoadingStatus = tr("%1 songs loaded").arg(m_allCliampTracks.size());
+        emit audioChanged();
+        return;
+    }
+
+    if (jobType == "provider_load") {
+        const QString cacheKey = m_pendingJobProvider + QStringLiteral(":") + m_pendingJobPlaylistId;
+        m_loadedCliampPlaylistKey = cacheKey;
+        const QJsonArray arr = res.value(QStringLiteral("tracks")).toArray();
+        if (!arr.isEmpty() && m_selectedCliampPlaylistId == m_pendingJobPlaylistId) {
+            QVariantList fullTracks;
+            fullTracks.reserve(arr.size());
+            for (int i = 0; i < arr.size(); ++i) {
+                const QJsonObject to = arr.at(i).toObject();
+                fullTracks.append(buildTrackItemMap(
+                    i,
+                    to.value(QStringLiteral("title")).toString(),
+                    to.value(QStringLiteral("artist")).toString(),
+                    to.value(QStringLiteral("album")).toString(),
+                    to.value(QStringLiteral("path")).toString(),
+                    static_cast<int>(std::round(to.value(QStringLiteral("duration_secs")).toDouble(0.0))),
+                    m_cliampPath));
+            }
+            m_allCliampTracks = fullTracks;
+            m_cachedPlaylistTracks[cacheKey] = fullTracks;
+            applyCliampFilters();
+        }
+        m_cliampLoading = false;
+        m_cliampLoadingStatus = tr("Playing \"%1\" (%2 songs)")
+            .arg(m_pendingJobPlaylistName)
+            .arg(m_allCliampTracks.size());
+        pollCliampSocketState();
+        emit audioChanged();
+    }
+}
+
+bool Backend::refreshCliampProviderPlaylists() {
+    if (m_cliampProvider == "local") {
+        reloadCliampPlaylistsAndTracks();
+        emit audioChanged();
+        return true;
+    }
+
+    m_pendingJobProvider = m_cliampProvider;
+    m_cliampLoading = true;
+    m_cliampLoadingStatus = tr("Loading %1 playlists...").arg(m_cliampProvider.toUpper());
+    emit audioChanged();
+
+    QVariantMap params;
+    params[QStringLiteral("provider")] = m_cliampProvider;
+    params[QStringLiteral("offset")] = 0;
+    params[QStringLiteral("limit")] = 500;
+    return submitCliampAsyncJob(QStringLiteral("provider.playlists"), params, QStringLiteral("playlists"));
+}
+
+bool Backend::selectCliampPlaylist(const QString &playlistId,
+                                   const QString &playlistName,
+                                   const QString &provider,
+                                   bool forceReload) {
+    const QString cleanId = playlistId.trimmed();
+    if (cleanId.isEmpty())
+        return false;
+
+    const QString cleanProv = provider.trimmed().isEmpty() ? m_cliampProvider : provider.trimmed().toLower();
+    const QString cleanName = playlistName.trimmed().isEmpty() ? cleanId : playlistName.trimmed();
+
+    m_selectedCliampPlaylistId = cleanId;
+    m_selectedCliampPlaylist = cleanName;
+    m_cliampTrackFilter.clear();
+
+    if (cleanProv == "local") {
+        m_cliampLoading = false;
+        const QDir cfgDir(cliampConfigDir());
+        if (cleanName.compare(QStringLiteral("Recently Played"), Qt::CaseInsensitive) == 0) {
+            m_allCliampTracks = parseCliampTomlEntries(cfgDir.filePath(QStringLiteral("history.toml")), m_cliampPath);
+        } else {
+            m_allCliampTracks = parseCliampTomlEntries(cfgDir.filePath(QString("playlists/%1.toml").arg(cleanName)), m_cliampPath);
+        }
+        if (m_cliampProvider == "local") {
+            reloadCliampPlaylistsAndTracks();
+        } else {
+            applyCliampFilters();
+        }
+        m_cliampLoadingStatus = tr("%1 songs loaded").arg(m_allCliampTracks.size());
+        emit audioChanged();
+        return true;
+    }
+
+    m_cliampProvider = cleanProv;
+    if (m_cachedProviderPlaylists.contains(cleanProv) && !m_cachedProviderPlaylists.value(cleanProv).isEmpty()) {
+        m_allCliampPlaylists = m_cachedProviderPlaylists.value(cleanProv);
+    }
+
+    const QString cacheKey = cleanProv + QStringLiteral(":") + cleanId;
+    if (!forceReload && m_cachedPlaylistTracks.contains(cacheKey) && !m_cachedPlaylistTracks.value(cacheKey).isEmpty()) {
+        m_allCliampTracks = m_cachedPlaylistTracks.value(cacheKey);
+        m_cliampLoading = false;
+        m_cliampLoadingStatus = tr("%1 songs loaded").arg(m_allCliampTracks.size());
+        applyCliampFilters();
+        emit audioChanged();
+        return true;
+    }
+
+    m_pendingJobProvider = cleanProv;
+    m_pendingJobPlaylistId = cleanId;
+    m_pendingJobPlaylistName = cleanName;
+    m_pendingTracksOffset = 0;
+    m_allCliampTracks.clear();
+    applyCliampFilters();
+
+    m_cliampLoading = true;
+    m_cliampLoadingStatus = tr("Loading songs from \"%1\"...").arg(cleanName);
+    emit audioChanged();
+
+    QVariantMap params;
+    params[QStringLiteral("provider")] = cleanProv;
+    params[QStringLiteral("playlist")] = cleanId;
+    params[QStringLiteral("offset")] = 0;
+    params[QStringLiteral("limit")] = 200;
+    return submitCliampAsyncJob(QStringLiteral("provider.tracks"), params, QStringLiteral("tracks"));
+}
+
+bool Backend::cliampPlayPlaylistTrack(int rawIndex,
+                                      const QString &pathOrUri,
+                                      const QString &titleHint,
+                                      const QString &artistHint) {
+    const int safeIdx = std::max(0, rawIndex);
+    bool selectedIsLocal = (m_cliampProvider == "local");
+    for (const QVariant &v : m_allCliampPlaylists) {
+        const QVariantMap m = v.toMap();
+        if (m.value("id").toString() == m_selectedCliampPlaylistId
+            || m.value("name").toString() == m_selectedCliampPlaylist) {
+            if (m.value("provider").toString() == "local")
+                selectedIsLocal = true;
+            break;
+        }
+    }
+    if (selectedIsLocal) {
+        return cliampPlayTrack(pathOrUri, titleHint, artistHint);
+    }
+
+    const QString cacheKey = m_cliampProvider + QStringLiteral(":") + m_selectedCliampPlaylistId;
+    if (!titleHint.trimmed().isEmpty())
+        m_cliampTitle = titleHint.trimmed();
+    if (!artistHint.trimmed().isEmpty())
+        m_cliampArtist = artistHint.trimmed();
+    if (!pathOrUri.trimmed().isEmpty())
+        m_cliampPath = pathOrUri.trimmed();
+    applyCliampFilters();
+    emit audioChanged();
+
+    // If this provider playlist is already loaded in cliamp's live queue, jump directly via queue.play
+    if (m_loadedCliampPlaylistKey == cacheKey && (m_cliampTrackTotal > safeIdx || m_allCliampTracks.size() > safeIdx)) {
+        QVariantMap qParams;
+        qParams[QStringLiteral("index")] = safeIdx;
+        const bool ok = sendCliampOperation(QStringLiteral("queue.play"), qParams);
+        if (ok) {
+            setStatusMessage(tr("Playing #%1: %2").arg(safeIdx + 1).arg(m_cliampTitle));
+            return true;
+        }
+    }
+
+    // Otherwise load the full provider playlist starting right at safeIdx!
+    m_pendingJobProvider = m_cliampProvider;
+    m_pendingJobPlaylistId = m_selectedCliampPlaylistId;
+    m_pendingJobPlaylistName = m_selectedCliampPlaylist;
+    m_cliampLoading = true;
+    m_cliampLoadingStatus = tr("Loading & playing #%1 in \"%2\"...").arg(safeIdx + 1).arg(m_selectedCliampPlaylist);
+    emit audioChanged();
+
+    QVariantMap params;
+    params[QStringLiteral("provider")] = m_cliampProvider;
+    params[QStringLiteral("playlist")] = m_selectedCliampPlaylistId;
+    params[QStringLiteral("index")] = safeIdx;
+    return submitCliampAsyncJob(QStringLiteral("provider.load"), params, QStringLiteral("provider_load"));
+}
+
+void Backend::pollCliampSocketState() {
+    const QJsonObject req{
+        {QStringLiteral("version"), 2},
+        {QStringLiteral("id"), QStringLiteral("cliamp")},
+        {QStringLiteral("method"), QStringLiteral("state.get")}
+    };
+    const QJsonObject root = sendCliampRpcRaw(req, 200);
+    if (root.isEmpty()) {
         const bool changed = m_cliampRunning || m_cliampState != "offline";
         m_cliampRunning = false;
         m_cliampState = QStringLiteral("offline");
@@ -3967,21 +4494,6 @@ void Backend::pollCliampSocketState() {
         return;
     }
 
-    const QByteArray req = QByteArrayLiteral("{\"version\":2,\"id\":\"cliamp\",\"method\":\"state.get\"}\n");
-    sock.write(req);
-    sock.flush();
-    sock.waitForReadyRead(200);
-    const QByteArray resp = sock.readAll();
-    sock.disconnectFromServer();
-
-    if (resp.isEmpty())
-        return;
-
-    const QJsonDocument doc = QJsonDocument::fromJson(resp.trimmed());
-    if (!doc.isObject())
-        return;
-
-    const QJsonObject root = doc.object();
     const QJsonObject snap = root.contains(QStringLiteral("snapshot"))
         ? root.value(QStringLiteral("snapshot")).toObject()
         : root;
@@ -4013,7 +4525,7 @@ void Backend::pollCliampSocketState() {
     }
 
     if (prevPath != m_cliampPath) {
-        reloadCliampPlaylistsAndTracks();
+        applyCliampFilters();
     }
     emit audioChanged();
 }
@@ -4027,13 +4539,6 @@ bool Backend::sendCliampOperation(const QString &operation, const QVariantMap &p
         }
     }
 
-    QLocalSocket sock;
-    sock.connectToServer(sockPath);
-    if (!sock.waitForConnected(250)) {
-        setErrorMessage(tr("Could not connect to cliamp socket (%1)").arg(sockPath));
-        return false;
-    }
-
     QJsonObject msg;
     msg[QStringLiteral("version")] = 2;
     msg[QStringLiteral("id")] = QStringLiteral("cliamp");
@@ -4041,15 +4546,8 @@ bool Backend::sendCliampOperation(const QString &operation, const QVariantMap &p
     msg[QStringLiteral("operation")] = operation;
     msg[QStringLiteral("params")] = QJsonObject::fromVariantMap(params);
 
-    const QByteArray payload = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
-    sock.write(payload);
-    sock.flush();
-    sock.waitForReadyRead(250);
-    const QByteArray resp = sock.readAll();
-    sock.disconnectFromServer();
-
-    const QJsonDocument doc = QJsonDocument::fromJson(resp.trimmed());
-    const bool ok = !doc.isObject() || doc.object().value(QStringLiteral("ok")).toBool(true);
+    const QJsonObject resp = sendCliampRpcRaw(msg, 300);
+    const bool ok = resp.isEmpty() ? false : resp.value(QStringLiteral("ok")).toBool(true);
     pollCliampSocketState();
     return ok;
 }
@@ -4062,6 +4560,9 @@ bool Backend::startCliampDaemon(const QString &provider) {
         if (probe.waitForConnected(150)) {
             probe.disconnectFromServer();
             pollCliampSocketState();
+            if (m_cliampProvider != "local" && m_allCliampPlaylists.isEmpty()) {
+                refreshCliampProviderPlaylists();
+            }
             setStatusMessage(tr("Connected to running cliamp daemon"));
             return true;
         }
@@ -4100,13 +4601,13 @@ bool Backend::startCliampDaemon(const QString &provider) {
     }
 
     pollCliampSocketState();
-    if (m_cliampRunning && m_cliampTrackTotal == 0 && !m_selectedCliampPlaylist.isEmpty()) {
-        QVariantMap p;
-        p[QStringLiteral("playlist")] = m_selectedCliampPlaylist;
-        sendCliampOperation(QStringLiteral("load"), p);
-        sendCliampOperation(QStringLiteral("stop"));
+    if (m_cliampRunning) {
+        if (!cleanProv.isEmpty() && (cleanProv == "spotify" || cleanProv == "cliamp")) {
+            m_cliampProvider = cleanProv;
+        }
+        refreshCliampProviderPlaylists();
     }
-    setStatusMessage(tr("Cliamp daemon started (%1)").arg(cleanProv.isEmpty() ? QStringLiteral("default") : cleanProv));
+    setStatusMessage(tr("Cliamp daemon started (%1)").arg(cleanProv.isEmpty() ? QStringLiteral("spotify") : cleanProv));
     return m_cliampRunning;
 }
 
@@ -4136,7 +4637,7 @@ bool Backend::stopCliampDaemon() {
 bool Backend::cliampTogglePlay() {
     if (!m_cliampRunning && !startCliampDaemon())
         return false;
-    if (m_cliampTrackTotal == 0 && !m_selectedCliampPlaylist.isEmpty()) {
+    if (m_cliampTrackTotal == 0 && !m_selectedCliampPlaylistId.isEmpty()) {
         return cliampLoadPlaylist(m_selectedCliampPlaylist);
     }
     const bool ok = sendCliampOperation(QStringLiteral("toggle"));
@@ -4212,13 +4713,49 @@ bool Backend::cliampLoadPlaylist(const QString &playlistName) {
     const QString clean = playlistName.trimmed().isEmpty() ? m_selectedCliampPlaylist : playlistName.trimmed();
     if (clean.isEmpty())
         return false;
+
+    // Check if clean matches a non-local provider playlist in m_allCliampPlaylists
+    if (m_cliampProvider != "local") {
+        QString targetId;
+        QString targetName;
+        QString targetProv;
+        for (const QVariant &v : m_allCliampPlaylists) {
+            const QVariantMap m = v.toMap();
+            if (m.value("name").toString().compare(clean, Qt::CaseInsensitive) == 0
+                || m.value("id").toString().compare(clean, Qt::CaseInsensitive) == 0) {
+                targetId = m.value("id").toString();
+                targetName = m.value("name").toString();
+                targetProv = m.value("provider").toString();
+                break;
+            }
+        }
+        if (!targetId.isEmpty() && !targetProv.isEmpty() && targetProv != "local") {
+            m_selectedCliampPlaylistId = targetId;
+            m_selectedCliampPlaylist = targetName;
+            m_pendingJobProvider = targetProv;
+            m_pendingJobPlaylistId = targetId;
+            m_pendingJobPlaylistName = targetName;
+            m_cliampLoading = true;
+            m_cliampLoadingStatus = tr("Loading playlist \"%1\"...").arg(targetName);
+            emit audioChanged();
+
+            QVariantMap p;
+            p[QStringLiteral("provider")] = targetProv;
+            p[QStringLiteral("playlist")] = targetId;
+            p[QStringLiteral("index")] = 0;
+            return submitCliampAsyncJob(QStringLiteral("provider.load"), p, QStringLiteral("provider_load"));
+        }
+    }
+
     m_selectedCliampPlaylist = clean;
+    m_selectedCliampPlaylistId = clean;
     reloadCliampPlaylistsAndTracks();
 
     QVariantMap params;
     params[QStringLiteral("playlist")] = clean;
     const bool ok = sendCliampOperation(QStringLiteral("load"), params);
     if (ok) {
+        m_loadedCliampPlaylistKey = QStringLiteral("local:") + clean;
         sendCliampOperation(QStringLiteral("play"));
         setStatusMessage(tr("Cliamp loaded playlist \"%1\"").arg(clean));
     }
@@ -4240,7 +4777,7 @@ bool Backend::cliampPlayTrack(const QString &pathOrUri, const QString &titleHint
         if (!artistHint.trimmed().isEmpty())
             m_cliampArtist = artistHint.trimmed();
         m_cliampPath = clean;
-        reloadCliampPlaylistsAndTracks();
+        applyCliampFilters();
         emit audioChanged();
         setStatusMessage(tr("Cliamp queued & playing: %1").arg(m_cliampTitle.isEmpty() ? clean : m_cliampTitle));
     }
@@ -4248,8 +4785,14 @@ bool Backend::cliampPlayTrack(const QString &pathOrUri, const QString &titleHint
 }
 
 void Backend::refreshAudioState() {
-    reloadCliampPlaylistsAndTracks();
     pollCliampSocketState();
+    if (m_cliampProvider == "local") {
+        reloadCliampPlaylistsAndTracks();
+    } else if (m_allCliampPlaylists.isEmpty()) {
+        refreshCliampProviderPlaylists();
+    } else {
+        applyCliampFilters();
+    }
     rebuildBlanketSoundModels();
     emit audioChanged();
 }

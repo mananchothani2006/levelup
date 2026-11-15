@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDate>
+#include <QJsonObject>
 #include <QMap>
 #include <QObject>
 #include <QString>
@@ -99,7 +100,15 @@ class Backend : public QObject {
     Q_PROPERTY(int cliampVolumeDb READ cliampVolumeDb NOTIFY audioChanged)
     Q_PROPERTY(bool cliampShuffle READ cliampShuffle NOTIFY audioChanged)
     Q_PROPERTY(QString cliampRepeat READ cliampRepeat NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampProvider READ cliampProvider WRITE setCliampProvider NOTIFY audioChanged)
     Q_PROPERTY(QString selectedCliampPlaylist READ selectedCliampPlaylist WRITE setSelectedCliampPlaylist NOTIFY audioChanged)
+    Q_PROPERTY(QString selectedCliampPlaylistId READ selectedCliampPlaylistId NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampPlaylistFilter READ cliampPlaylistFilter WRITE setCliampPlaylistFilter NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampTrackFilter READ cliampTrackFilter WRITE setCliampTrackFilter NOTIFY audioChanged)
+    Q_PROPERTY(bool cliampLoading READ cliampLoading NOTIFY audioChanged)
+    Q_PROPERTY(QString cliampLoadingStatus READ cliampLoadingStatus NOTIFY audioChanged)
+    Q_PROPERTY(int cliampTotalPlaylistCount READ cliampTotalPlaylistCount NOTIFY audioChanged)
+    Q_PROPERTY(int cliampTotalTrackCount READ cliampTotalTrackCount NOTIFY audioChanged)
     Q_PROPERTY(QVariantList cliampPlaylists READ cliampPlaylists NOTIFY audioChanged)
     Q_PROPERTY(QVariantList cliampTracks READ cliampTracks NOTIFY audioChanged)
     Q_PROPERTY(bool blanketInstalled READ blanketInstalled NOTIFY audioChanged)
@@ -183,8 +192,19 @@ public:
     int cliampVolumeDb() const { return m_cliampVolumeDb; }
     bool cliampShuffle() const { return m_cliampShuffle; }
     QString cliampRepeat() const { return m_cliampRepeat; }
+    QString cliampProvider() const { return m_cliampProvider; }
+    void setCliampProvider(const QString &provider);
     QString selectedCliampPlaylist() const { return m_selectedCliampPlaylist; }
     void setSelectedCliampPlaylist(const QString &playlistName);
+    QString selectedCliampPlaylistId() const { return m_selectedCliampPlaylistId; }
+    QString cliampPlaylistFilter() const { return m_cliampPlaylistFilter; }
+    void setCliampPlaylistFilter(const QString &filter);
+    QString cliampTrackFilter() const { return m_cliampTrackFilter; }
+    void setCliampTrackFilter(const QString &filter);
+    bool cliampLoading() const { return m_cliampLoading; }
+    QString cliampLoadingStatus() const { return m_cliampLoadingStatus; }
+    int cliampTotalPlaylistCount() const { return m_allCliampPlaylists.size(); }
+    int cliampTotalTrackCount() const { return m_allCliampTracks.size(); }
     QVariantList cliampPlaylists() const { return m_cliampPlaylists; }
     QVariantList cliampTracks() const { return m_cliampTracks; }
     bool blanketInstalled() const { return m_blanketInstalled; }
@@ -244,6 +264,9 @@ public:
     Q_INVOKABLE bool cliampToggleShuffle();
     Q_INVOKABLE bool cliampCycleRepeat();
     Q_INVOKABLE bool cliampLoadPlaylist(const QString &playlistName);
+    Q_INVOKABLE bool selectCliampPlaylist(const QString &playlistId, const QString &playlistName = QString(), const QString &provider = QString(), bool forceReload = false);
+    Q_INVOKABLE bool cliampPlayPlaylistTrack(int rawIndex, const QString &pathOrUri = QString(), const QString &titleHint = QString(), const QString &artistHint = QString());
+    Q_INVOKABLE bool refreshCliampProviderPlaylists();
     Q_INVOKABLE bool cliampPlayTrack(const QString &pathOrUri, const QString &titleHint = QString(), const QString &artistHint = QString());
     Q_INVOKABLE void refreshAudioState();
 
@@ -291,6 +314,11 @@ private:
     bool runMigrations();
     void initAudioSanctum();
     void pollCliampSocketState();
+    void pollCliampPendingJob();
+    QJsonObject sendCliampRpcRaw(const QJsonObject &requestObj, int timeoutMs = 400) const;
+    bool submitCliampAsyncJob(const QString &operation, const QVariantMap &params, const QString &jobType);
+    void handleCliampJobResult(const QJsonObject &jobObj);
+    void applyCliampFilters();
     bool sendCliampOperation(const QString &operation, const QVariantMap &params = QVariantMap());
     void reloadCliampPlaylistsAndTracks();
     void rebuildBlanketSoundModels();
@@ -356,6 +384,7 @@ private:
 
     // Dhyana Audio Sanctum state (Cliamp + Blanket)
     QTimer m_audioPollTimer;
+    QTimer m_cliampJobTimer;
     QString m_activeAudioApp = "cliamp";
     bool m_syncAudioWithDhyana = false;
     bool m_cliampInstalled = false;
@@ -373,9 +402,26 @@ private:
     int m_cliampVolumeDb = 0;
     bool m_cliampShuffle = false;
     QString m_cliampRepeat = "Off";
+    QString m_cliampProvider = "spotify";
     QString m_selectedCliampPlaylist = "Recently Played";
+    QString m_selectedCliampPlaylistId = "Recently Played";
+    QString m_loadedCliampPlaylistKey;
+    QString m_cliampPlaylistFilter;
+    QString m_cliampTrackFilter;
+    bool m_cliampLoading = false;
+    QString m_cliampLoadingStatus;
+    QString m_pendingCliampJobId;
+    QString m_pendingCliampJobType;
+    QString m_pendingJobProvider;
+    QString m_pendingJobPlaylistId;
+    QString m_pendingJobPlaylistName;
+    int m_pendingTracksOffset = 0;
+    QVariantList m_allCliampPlaylists;
+    QVariantList m_allCliampTracks;
     QVariantList m_cliampPlaylists;
     QVariantList m_cliampTracks;
+    QMap<QString, QVariantList> m_cachedProviderPlaylists;
+    QMap<QString, QVariantList> m_cachedPlaylistTracks;
 
     bool m_blanketInstalled = false;
     bool m_blanketPlaying = false;

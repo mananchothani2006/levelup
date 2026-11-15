@@ -23,7 +23,7 @@ ApplicationWindow {
     property bool questsVisible: false
     property bool reviewVisible: false
     property int focusPromptTaskId: -1
-    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus || reflectionInput.activeFocus || perkSkillInput.activeFocus || perkRewardInput.activeFocus || cliampUriInput.activeFocus
+    readonly property bool inputFocused: taskInput.activeFocus || customMinutesInput.activeFocus || newArcInput.activeFocus || reflectionInput.activeFocus || perkSkillInput.activeFocus || perkRewardInput.activeFocus || cliampUriInput.activeFocus || cliampPlaylistFilterInput.activeFocus || cliampTrackFilterInput.activeFocus
 
     readonly property var categoryOptions: ["@academics", "@work", "@health", "@personal", "@selfgrowth"]
     readonly property var difficultyOptions: ["!easy", "!med", "!hard", "!epic"]
@@ -1579,8 +1579,8 @@ ApplicationWindow {
 
             Rectangle {
                 id: dhyanaCard
-                width: Math.min(820, parent.width - 32)
-                height: Math.min(640, parent.height - 28)
+                width: Math.min(920, parent.width - 28)
+                height: Math.min(680, parent.height - 24)
                 anchors.centerIn: parent
                 color: "#18181e"
                 radius: theme.radius
@@ -1941,7 +1941,7 @@ ApplicationWindow {
                         }
 
                         // -----------------------------------------------------------------
-                        // SUB-VIEW A: CLIAMP PLAYER & PLAYLIST / TRACK BROWSER
+                        // SUB-VIEW A: CLIAMP PLAYER & TWO-PANE SPOTIFY / RADIO / LOCAL BROWSER
                         // -----------------------------------------------------------------
                         ColumnLayout {
                             visible: backend.activeAudioApp === "cliamp"
@@ -1952,7 +1952,7 @@ ApplicationWindow {
                             // Cliamp Now Playing & Transport Deck
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 134
+                                Layout.preferredHeight: 118
                                 color: "#14141a"
                                 radius: Math.min(4, theme.radius)
                                 border.color: backend.cliampState === "playing" ? theme.accent : "#282834"
@@ -1960,8 +1960,8 @@ ApplicationWindow {
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 6
+                                    anchors.margins: 10
+                                    spacing: 5
 
                                     // Row 1: Track Title, Artist, Daemon controls
                                     RowLayout {
@@ -1971,7 +1971,7 @@ ApplicationWindow {
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
-                                            spacing: 2
+                                            spacing: 1
 
                                             Text {
                                                 Layout.fillWidth: true
@@ -1980,9 +1980,9 @@ ApplicationWindow {
                                                 textFormat: Text.PlainText
                                                 text: backend.cliampTitle.length > 0
                                                       ? backend.cliampTitle
-                                                      : (backend.cliampRunning ? qsTr("No track active — select a playlist or track below") : qsTr("Cliamp Daemon Offline"))
+                                                      : (backend.cliampRunning ? qsTr("No track active — click a playlist on the left, then click any song") : qsTr("Cliamp Daemon Offline"))
                                                 color: "#f4f4f6"
-                                                font.pixelSize: 15
+                                                font.pixelSize: 14
                                                 font.bold: true
                                             }
 
@@ -1993,9 +1993,9 @@ ApplicationWindow {
                                                 textFormat: Text.PlainText
                                                 text: backend.cliampArtist.length > 0
                                                       ? (backend.cliampArtist + (backend.cliampAlbum.length > 0 ? ("  •  " + backend.cliampAlbum) : ""))
-                                                      : (backend.cliampPlaylist.length > 0 ? backend.cliampPlaylist : qsTr("Spotify / Radio / Local TOML Playlists"))
+                                                      : (backend.cliampPlaylist.length > 0 ? backend.cliampPlaylist : qsTr("Spotify Playlists / Cliamp Radio / Local"))
                                                 color: "#9a9aa6"
-                                                font.pixelSize: 12
+                                                font.pixelSize: 11
                                             }
                                         }
 
@@ -2010,7 +2010,7 @@ ApplicationWindow {
                                         Button {
                                             focusPolicy: Qt.NoFocus
                                             text: backend.cliampRunning ? qsTr("Restart") : qsTr("Start Daemon")
-                                            onClicked: backend.startCliampDaemon("spotify")
+                                            onClicked: backend.startCliampDaemon(backend.cliampProvider)
                                         }
 
                                         Button {
@@ -2025,7 +2025,7 @@ ApplicationWindow {
                                     // Row 2: Track Progress Bar
                                     Rectangle {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 6
+                                        Layout.preferredHeight: 5
                                         color: "#22222c"
                                         radius: 3
 
@@ -2098,7 +2098,7 @@ ApplicationWindow {
 
                                         Rectangle {
                                             Layout.preferredWidth: 26
-                                            Layout.preferredHeight: 24
+                                            Layout.preferredHeight: 22
                                             color: "#22222c"
                                             radius: 3
                                             border.color: "#323240"
@@ -2119,7 +2119,7 @@ ApplicationWindow {
 
                                         Rectangle {
                                             id: cliampVolBar
-                                            Layout.preferredWidth: 84
+                                            Layout.preferredWidth: 80
                                             Layout.preferredHeight: 10
                                             color: "#22222c"
                                             radius: 5
@@ -2145,7 +2145,7 @@ ApplicationWindow {
 
                                         Rectangle {
                                             Layout.preferredWidth: 26
-                                            Layout.preferredHeight: 24
+                                            Layout.preferredHeight: 22
                                             color: "#22222c"
                                             radius: 3
                                             border.color: "#323240"
@@ -2167,35 +2167,39 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Playlist Selector & Direct URI/Stream Input Row
+                            // Provider Switcher Bar (Spotify / Cliamp Radio / Local) + Status + Direct URI Input
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 Text {
                                     textFormat: Text.PlainText
-                                    text: qsTr("PLAYLISTS:")
+                                    text: qsTr("PROVIDER:")
                                     color: "#8e8e98"
                                     font.pixelSize: 11
                                     font.bold: true
                                 }
 
                                 Repeater {
-                                    model: backend.cliampPlaylists
+                                    model: [
+                                        { id: "spotify", label: qsTr("● Spotify Playlists") },
+                                        { id: "cliamp",  label: qsTr("📻 Cliamp Radio") },
+                                        { id: "local",   label: qsTr("💾 Local / History") }
+                                    ]
                                     delegate: Rectangle {
                                         Layout.preferredHeight: 28
-                                        Layout.preferredWidth: plPillText.implicitWidth + 18
-                                        color: modelData.isSelected ? theme.accent : "#1c1c24"
+                                        Layout.preferredWidth: provPillText.implicitWidth + 18
+                                        color: backend.cliampProvider === modelData.id ? theme.accent : "#1c1c24"
                                         radius: Math.min(4, theme.radius)
-                                        border.color: modelData.isSelected ? theme.accent : "#2c2c38"
+                                        border.color: backend.cliampProvider === modelData.id ? theme.accent : "#2c2c38"
                                         border.width: 1
 
                                         Text {
-                                            id: plPillText
+                                            id: provPillText
                                             anchors.centerIn: parent
                                             textFormat: Text.PlainText
-                                            text: modelData.name + " (" + win.fmtInt(modelData.trackCount) + ")"
-                                            color: modelData.isSelected ? theme.accentForeground : "#d4d4dc"
+                                            text: modelData.label
+                                            color: backend.cliampProvider === modelData.id ? theme.accentForeground : "#d4d4dc"
                                             font.pixelSize: 11
                                             font.bold: true
                                         }
@@ -2203,25 +2207,54 @@ ApplicationWindow {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.selectedCliampPlaylist = modelData.name
-                                            onDoubleClicked: backend.cliampLoadPlaylist(modelData.name)
+                                            onClicked: backend.cliampProvider = modelData.id
                                         }
                                     }
                                 }
 
-                                Button {
-                                    focusPolicy: Qt.NoFocus
-                                    text: qsTr("Load & Play Playlist")
-                                    onClicked: backend.cliampLoadPlaylist(backend.selectedCliampPlaylist)
+                                Rectangle {
+                                    Layout.preferredHeight: 28
+                                    Layout.preferredWidth: reloadPlText.implicitWidth + 16
+                                    color: "#1c1c24"
+                                    radius: Math.min(4, theme.radius)
+                                    border.color: "#2c2c38"
+                                    border.width: 1
+
+                                    Text {
+                                        id: reloadPlText
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: backend.cliampLoading ? qsTr("⟳ Loading...") : qsTr("↻ Reload")
+                                        color: backend.cliampLoading ? theme.accent : "#d4d4dc"
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.refreshCliampProviderPlaylists()
+                                    }
                                 }
 
-                                Item { Layout.fillWidth: true }
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: backend.cliampLoadingStatus
+                                    color: backend.cliampLoading ? theme.accent : "#8e8e98"
+                                    font.pixelSize: 11
+                                    font.bold: backend.cliampLoading
+                                }
 
                                 TextField {
                                     id: cliampUriInput
-                                    Layout.preferredWidth: 190
-                                    placeholderText: qsTr("spotify:track:... or stream URL")
-                                    font.pixelSize: 12
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: 165
+                                    Layout.minimumWidth: 90
+                                    placeholderText: qsTr("spotify:track:... or URL")
+                                    font.pixelSize: 11
                                     Keys.onReturnPressed: {
                                         if (cliampUriInput.text.trim().length > 0) {
                                             backend.cliampPlayTrack(cliampUriInput.text.trim());
@@ -2242,111 +2275,320 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Scrollable Track Browser ListView
-                            Rectangle {
+                            // Two-Pane Split Browser: Left = Playlists, Right = Songs in Selected Playlist (supports 600-1000+ songs)
+                            RowLayout {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                color: "#14141a"
-                                radius: Math.min(4, theme.radius)
-                                border.color: "#272730"
-                                border.width: 1
+                                spacing: 8
 
-                                ListView {
-                                    id: cliampTrackListView
-                                    anchors.fill: parent
-                                    anchors.margins: 6
-                                    clip: true
-                                    spacing: 4
-                                    model: backend.cliampTracks
+                                // LEFT PANE: PLAYLISTS BROWSER
+                                Rectangle {
+                                    Layout.preferredWidth: Math.min(275, Math.max(200, parent.width * 0.35))
+                                    Layout.fillHeight: true
+                                    color: "#14141a"
+                                    radius: Math.min(4, theme.radius)
+                                    border.color: "#272730"
+                                    border.width: 1
 
-                                    delegate: Rectangle {
-                                        width: cliampTrackListView.width
-                                        height: 36
-                                        color: modelData.isPlaying ? "#242434" : (trackHover.containsMouse ? "#1e1e28" : "#181820")
-                                        radius: Math.min(4, theme.radius)
-                                        border.color: modelData.isPlaying ? theme.accent : "#24242e"
-                                        border.width: 1
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 6
 
                                         RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 10
-                                            spacing: 10
-
-                                            Text {
-                                                Layout.preferredWidth: 26
-                                                textFormat: Text.PlainText
-                                                text: modelData.isPlaying ? "▶" : (win.fmtInt(modelData.index) + ".")
-                                                color: modelData.isPlaying ? theme.accent : "#767682"
-                                                font.pixelSize: 12
-                                                font.bold: true
-                                            }
+                                            Layout.fillWidth: true
+                                            spacing: 6
 
                                             Text {
                                                 Layout.fillWidth: true
                                                 Layout.minimumWidth: 0
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: modelData.title
-                                                color: modelData.isPlaying ? theme.accent : "#f4f4f6"
-                                                font.pixelSize: 12
+                                                text: qsTr("PLAYLISTS (%1/%2)")
+                                                      .arg(win.fmtInt(backend.cliampPlaylists.length))
+                                                      .arg(win.fmtInt(backend.cliampTotalPlaylistCount))
+                                                color: "#d4d4dc"
+                                                font.pixelSize: 11
                                                 font.bold: true
-                                            }
-
-                                            Text {
-                                                Layout.preferredWidth: 180
-                                                Layout.minimumWidth: 0
-                                                elide: Text.ElideRight
-                                                textFormat: Text.PlainText
-                                                text: modelData.artist
-                                                color: "#9a9aa6"
-                                                font.pixelSize: 11
-                                            }
-
-                                            Rectangle {
-                                                Layout.preferredHeight: 20
-                                                Layout.preferredWidth: srcLabel.implicitWidth + 10
-                                                color: "#22222c"
-                                                radius: 3
-                                                Text {
-                                                    id: srcLabel
-                                                    anchors.centerIn: parent
-                                                    textFormat: Text.PlainText
-                                                    text: modelData.source
-                                                    color: theme.accent
-                                                    font.pixelSize: 10
-                                                    font.bold: true
-                                                }
-                                            }
-
-                                            Text {
-                                                Layout.preferredWidth: 44
-                                                horizontalAlignment: Text.AlignRight
-                                                textFormat: Text.PlainText
-                                                text: modelData.durationLabel
-                                                color: "#8e8e98"
-                                                font.pixelSize: 11
                                             }
                                         }
 
-                                        MouseArea {
-                                            id: trackHover
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.cliampPlayTrack(modelData.path, modelData.title, modelData.artist)
+                                        TextField {
+                                            id: cliampPlaylistFilterInput
+                                            Layout.fillWidth: true
+                                            placeholderText: qsTr("Search playlists...")
+                                            text: backend.cliampPlaylistFilter
+                                            font.pixelSize: 12
+                                            onTextEdited: backend.cliampPlaylistFilter = text
+                                        }
+
+                                        ListView {
+                                            id: cliampPlaylistListView
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            clip: true
+                                            spacing: 4
+                                            model: backend.cliampPlaylists
+                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                            delegate: Rectangle {
+                                                width: cliampPlaylistListView.width
+                                                height: 40
+                                                color: modelData.isSelected ? "#262638" : (plHover.containsMouse ? "#1e1e2a" : "#181820")
+                                                radius: Math.min(4, theme.radius)
+                                                border.color: modelData.isSelected ? theme.accent : "#24242e"
+                                                border.width: 1
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 8
+                                                    spacing: 6
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
+                                                        spacing: 1
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            elide: Text.ElideRight
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.name
+                                                            color: modelData.isSelected ? theme.accent : "#f4f4f6"
+                                                            font.pixelSize: 12
+                                                            font.bold: true
+                                                        }
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            elide: Text.ElideRight
+                                                            textFormat: Text.PlainText
+                                                            text: (modelData.section && modelData.section.length > 0)
+                                                                  ? modelData.section
+                                                                  : modelData.provider.toUpperCase()
+                                                            color: "#767682"
+                                                            font.pixelSize: 10
+                                                        }
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: (modelData.trackCount || 0) > 0
+                                                        Layout.preferredHeight: 20
+                                                        Layout.preferredWidth: plCountText.implicitWidth + 10
+                                                        color: modelData.isSelected ? theme.accent : "#22222c"
+                                                        radius: 3
+
+                                                        Text {
+                                                            id: plCountText
+                                                            anchors.centerIn: parent
+                                                            textFormat: Text.PlainText
+                                                            text: win.fmtInt(modelData.trackCount)
+                                                            color: modelData.isSelected ? theme.accentForeground : "#b4b4c0"
+                                                            font.pixelSize: 10
+                                                            font.bold: true
+                                                        }
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: plHover
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.selectCliampPlaylist(modelData.id, modelData.name, modelData.provider, false)
+                                                    onDoubleClicked: backend.cliampLoadPlaylist(modelData.id)
+                                                }
+                                            }
                                         }
                                     }
                                 }
 
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: backend.cliampTracks.length === 0
-                                    textFormat: Text.PlainText
-                                    text: qsTr("No tracks in playlist \"%1\" — select Recently Played or queue a URI above")
-                                          .arg(backend.selectedCliampPlaylist)
-                                    color: "#767682"
-                                    font.pixelSize: 12
+                                // RIGHT PANE: SONGS IN SELECTED PLAYLIST (Virtualized for 600-1000+ songs)
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    color: "#14141a"
+                                    radius: Math.min(4, theme.radius)
+                                    border.color: "#272730"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                spacing: 1
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    elide: Text.ElideRight
+                                                    textFormat: Text.PlainText
+                                                    text: backend.selectedCliampPlaylist.length > 0
+                                                          ? backend.selectedCliampPlaylist
+                                                          : qsTr("Select a playlist")
+                                                    color: "#f4f4f6"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                }
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    elide: Text.ElideRight
+                                                    textFormat: Text.PlainText
+                                                    text: backend.cliampLoading
+                                                          ? backend.cliampLoadingStatus
+                                                          : qsTr("Showing %1 of %2 songs — click any song to play")
+                                                                .arg(win.fmtInt(backend.cliampTracks.length))
+                                                                .arg(win.fmtInt(backend.cliampTotalTrackCount))
+                                                    color: backend.cliampLoading ? theme.accent : "#8e8e98"
+                                                    font.pixelSize: 10
+                                                }
+                                            }
+
+                                            TextField {
+                                                id: cliampTrackFilterInput
+                                                Layout.fillWidth: true
+                                                Layout.maximumWidth: 185
+                                                Layout.minimumWidth: 100
+                                                placeholderText: qsTr("Search songs / artists...")
+                                                text: backend.cliampTrackFilter
+                                                font.pixelSize: 12
+                                                onTextEdited: backend.cliampTrackFilter = text
+                                            }
+
+                                            Button {
+                                                focusPolicy: Qt.NoFocus
+                                                enabled: backend.selectedCliampPlaylistId.length > 0 || backend.selectedCliampPlaylist.length > 0
+                                                text: qsTr("▶ Play Playlist")
+                                                onClicked: backend.cliampLoadPlaylist(backend.selectedCliampPlaylistId.length > 0 ? backend.selectedCliampPlaylistId : backend.selectedCliampPlaylist)
+                                            }
+                                        }
+
+                                        Item {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+
+                                            ListView {
+                                                id: cliampTrackListView
+                                                anchors.fill: parent
+                                                clip: true
+                                                spacing: 4
+                                                model: backend.cliampTracks
+                                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                                delegate: Rectangle {
+                                                    width: cliampTrackListView.width
+                                                    height: 36
+                                                    color: modelData.isPlaying ? "#242434" : (trackHover.containsMouse ? "#1e1e28" : "#181820")
+                                                    radius: Math.min(4, theme.radius)
+                                                    border.color: modelData.isPlaying ? theme.accent : "#24242e"
+                                                    border.width: 1
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 10
+                                                        spacing: 8
+
+                                                        Text {
+                                                            Layout.preferredWidth: 34
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.isPlaying ? "▶" : (win.fmtInt(modelData.index) + ".")
+                                                            color: modelData.isPlaying ? theme.accent : "#767682"
+                                                            font.pixelSize: 11
+                                                            font.bold: true
+                                                        }
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            elide: Text.ElideRight
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.title
+                                                            color: modelData.isPlaying ? theme.accent : "#f4f4f6"
+                                                            font.pixelSize: 12
+                                                            font.bold: true
+                                                        }
+
+                                                        Text {
+                                                            Layout.preferredWidth: 155
+                                                            Layout.minimumWidth: 0
+                                                            elide: Text.ElideRight
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.artist
+                                                            color: "#9a9aa6"
+                                                            font.pixelSize: 11
+                                                        }
+
+                                                        Rectangle {
+                                                            Layout.preferredHeight: 18
+                                                            Layout.preferredWidth: srcLabel.implicitWidth + 8
+                                                            color: "#22222c"
+                                                            radius: 3
+                                                            Text {
+                                                                id: srcLabel
+                                                                anchors.centerIn: parent
+                                                                textFormat: Text.PlainText
+                                                                text: modelData.source
+                                                                color: theme.accent
+                                                                font.pixelSize: 9
+                                                                font.bold: true
+                                                            }
+                                                        }
+
+                                                        Text {
+                                                            Layout.preferredWidth: 42
+                                                            horizontalAlignment: Text.AlignRight
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.durationLabel
+                                                            color: "#8e8e98"
+                                                            font.pixelSize: 11
+                                                        }
+                                                    }
+
+                                                    MouseArea {
+                                                        id: trackHover
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: backend.cliampPlayPlaylistTrack(
+                                                            modelData.rawIndex !== undefined ? modelData.rawIndex : (modelData.index - 1),
+                                                            modelData.path,
+                                                            modelData.title,
+                                                            modelData.artist
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                width: parent.width - 32
+                                                horizontalAlignment: Text.AlignHCenter
+                                                wrapMode: Text.WordWrap
+                                                visible: backend.cliampTracks.length === 0
+                                                textFormat: Text.PlainText
+                                                text: backend.cliampLoading
+                                                      ? backend.cliampLoadingStatus
+                                                      : qsTr("No tracks shown for \"%1\" — click a playlist on the left to load all of its songs")
+                                                            .arg(backend.selectedCliampPlaylist)
+                                                color: backend.cliampLoading ? theme.accent : "#767682"
+                                                font.pixelSize: 12
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

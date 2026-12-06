@@ -1,4 +1,6 @@
 /build/
+/tests/build/
+.qmake.stash
 /pkgbuild/pkg/
 /pkgbuild/src/
 *.pkg.tar.*

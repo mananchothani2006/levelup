@@ -27,17 +27,34 @@ int runCli(const QStringList &args) {
     if (cmd == "status") {
         if (jsonMode) {
             QJsonObject obj = QJsonObject::fromVariantMap(backend.statusJson());
-            QString text = QString("LVL %1 [%2] %3% · %4/7d")
-                               .arg(backend.level())
-                               .arg(backend.rank())
-                               .arg(backend.xpPercentage())
-                               .arg(backend.rhythmDays());
+            QString text = QStringLiteral("⚔");
+            QString cssClass = QStringLiteral("idle");
             if (backend.dhyanaActive()) {
-                text += QString(" · %1 %2")
-                            .arg(backend.dhyanaPaused() ? "⏸" : "●")
-                            .arg(backend.dhyanaFormattedTime());
+                text = QString("%1 %2")
+                           .arg(backend.dhyanaPaused() ? QStringLiteral("⏸") : QStringLiteral("●"))
+                           .arg(backend.dhyanaFormattedTime());
+                cssClass = backend.dhyanaPaused() ? QStringLiteral("paused") : QStringLiteral("active");
+            } else if (backend.gunaState() == QLatin1String("Rajas")) {
+                cssClass = QStringLiteral("rajas");
             }
+
+            QStringList tipLines;
+            tipLines << QString("LVL %1 [%2] · %3% · %4/7d · %5")
+                            .arg(backend.level())
+                            .arg(backend.rank())
+                            .arg(backend.xpPercentage())
+                            .arg(backend.rhythmDays())
+                            .arg(backend.gunaState());
+            if (backend.todayCheckedIn() && !backend.todayIntention().isEmpty())
+                tipLines << QString("Focus: %1").arg(backend.todayIntention());
+            if (backend.dhyanaActive())
+                tipLines << QString("Dhyana: %1 (%2)").arg(backend.dhyanaTaskTitle(), backend.dhyanaFormattedTime());
+            if (!backend.audioSummaryLabel().isEmpty())
+                tipLines << QString("Audio: %1").arg(backend.audioSummaryLabel());
+
             obj["text"] = text;
+            obj["tooltip"] = tipLines.join('\n');
+            obj["class"] = cssClass;
             out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
         } else {
             QString dhyanaStr;
@@ -584,6 +601,69 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
+    if (cmd == "audio") {
+        const QString sub = args.value(2).toLower();
+        bool ok = false;
+        if (sub == "toggle" || sub == "play" || sub == "pause")
+            ok = backend.cliampTogglePlay();
+        else if (sub == "next")
+            ok = backend.cliampNext();
+        else if (sub == "prev")
+            ok = backend.cliampPrev();
+        else if (sub == "blanket")
+            ok = backend.blanketTogglePlay();
+        if (!ok) {
+            err << "Audio command failed\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["audio_summary"] = backend.audioSummaryLabel();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "checkin") {
+        QList<int> nums;
+        QStringList intentionParts;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args.at(i) == "--json")
+                continue;
+            bool okNum = false;
+            const int val = args.at(i).toInt(&okNum);
+            if (okNum && nums.size() < 2) {
+                nums.append(val);
+            } else {
+                intentionParts.append(args.at(i));
+            }
+        }
+        if (nums.size() == 2) {
+            if (!backend.submitMorningCheckin(nums.at(0), nums.at(1), intentionParts.join(' '))) {
+                err << "Failed to save morning check-in\n";
+                return 1;
+            }
+        } else if (!nums.isEmpty()) {
+            err << "Usage: levelup checkin [<sleep 1-5> <energy 1-5> [intention...]] [--json]\n";
+            return 1;
+        }
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["ok"] = true;
+            obj["checked_in"] = backend.todayCheckedIn();
+            obj["sleep_score"] = backend.todaySleepScore();
+            obj["energy_score"] = backend.todayEnergyScore();
+            obj["intention"] = backend.todayIntention();
+            obj["summary"] = backend.todayCheckinSummary();
+            obj["guna_state"] = backend.gunaState();
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << (backend.todayCheckedIn() ? backend.todayCheckinSummary() : QStringLiteral("No morning check-in logged today")) << "\n";
+        }
+        return 0;
+    }
+
     if (cmd == "export") {
         QString targetPath;
         for (int i = 2; i < args.size(); ++i) {
@@ -607,15 +687,77 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
+    if (cmd == "view" || cmd == "views" || cmd == "drishti") {
+        const QString sub = (args.size() > 2 && !args.at(2).startsWith("--")) ? args.at(2).toLower() : QStringLiteral("list");
+        if (sub == "add") {
+            QStringList pos;
+            for (int i = 3; i < args.size(); ++i) {
+                if (args.at(i) != "--json")
+                    pos.append(args.at(i));
+            }
+            if (pos.size() < 2) {
+                err << "Usage: levelup view add <name> <query>\n";
+                return 1;
+            }
+            const QString name = pos.at(0);
+            const QString query = pos.mid(1).join(' ');
+            if (!backend.addView(name, query)) {
+                err << (backend.errorMessage().isEmpty() ? QStringLiteral("Could not create view") : backend.errorMessage()) << "\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["name"] = name;
+                obj["query"] = query;
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
+        if (sub == "remove" || sub == "rm" || sub == "delete") {
+            const int vid = (args.size() > 3) ? args.at(3).toInt() : -1;
+            if (vid <= 0 || !backend.deleteView(vid)) {
+                err << "Could not remove view #" << vid << "\n";
+                return 1;
+            }
+            out << "Removed view #" << vid << "\n";
+            return 0;
+        }
+        const QVariantList views = backend.views();
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["limit"] = backend.drishtiSlotLimit();
+            obj["views"] = QJsonArray::fromVariantList(views);
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else if (views.isEmpty()) {
+            out << "No saved Drishti views (slots: 0/" << backend.drishtiSlotLimit() << ")\n";
+        } else {
+            out << "Drishti views (" << views.size() << "/" << backend.drishtiSlotLimit() << "):\n";
+            for (const QVariant &v : views) {
+                const QVariantMap vm = v.toMap();
+                out << QString("  #%1  %2  [%3]\n").arg(vm.value("id").toInt()).arg(vm.value("name").toString(), vm.value("query").toString());
+            }
+        }
+        return 0;
+    }
+
     err << "Unknown command: " << cmd << "\n";
     return 1;
 }
 } // namespace
 
 int main(int argc, char *argv[]) {
+    bool widgetMode = false;
+    bool captureMode = false;
     if (argc > 1) {
         const QString firstArg = QString::fromUtf8(argv[1]);
-        if (firstArg != "open" && firstArg != "tui" && !firstArg.startsWith("-")) {
+        if (firstArg == "--widget" || firstArg == "widget" || firstArg == "--popover" || firstArg == "popover") {
+            widgetMode = true;
+        } else if (firstArg == "--capture" || firstArg == "capture") {
+            captureMode = true;
+        } else if (firstArg != "open" && firstArg != "tui" && !firstArg.startsWith("-")) {
             qputenv("QT_QPA_PLATFORM", "offscreen");
             QGuiApplication app(argc, argv);
             return runCli(app.arguments());
@@ -631,7 +773,7 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("levelup");
     app.setWindowIcon(QIcon::fromTheme("levelup"));
 
-    QQuickStyle::setStyle("Material");
+    QQuickStyle::setStyle("Basic");
 
     // Installed before anything is translated, and every qsTr() binding is
     // re-evaluated when the Omarchy language changes.
@@ -646,7 +788,10 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
-    engine.load(QUrl("qrc:/Main.qml"));
+    const QString qmlEntry = captureMode
+        ? QStringLiteral("qrc:/Capture.qml")
+        : (widgetMode ? QStringLiteral("qrc:/Widget.qml") : QStringLiteral("qrc:/Main.qml"));
+    engine.load(QUrl(qmlEntry));
     if (engine.rootObjects().isEmpty())
         return 1;
 

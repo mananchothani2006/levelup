@@ -1,0 +1,104 @@
+{
+  "ranks": {
+    "E": { "title": "Jijnasu", "meaning": "One who desires to know" },
+    "D": { "title": "Shishya", "meaning": "Disciple, student of a teacher" },
+    "C": { "title": "Sadhaka", "meaning": "Practitioner, one who practices" },
+    "B": { "title": "Nipuna", "meaning": "Skilled, adept" },
+    "A": { "title": "Acharya", "meaning": "Master who can teach" },
+    "S": { "title": "Siddha", "meaning": "Accomplished, one who has arrived" }
+  },
+  "terms": {
+    "status":        { "full": "STATUS",         "light": "STATUS" },
+    "xp":            { "full": "Anubhava",       "light": "EXP" },
+    "quests":        { "full": "Karya",          "light": "Quests" },
+    "active_quests": { "full": "Active Karya",   "light": "Active Quests" },
+    "add_quest":     { "full": "Add",            "light": "Add" },
+    "arc":           { "full": "Adhyaya",        "light": "Arc" },
+    "arcs":          { "full": "Adhyayas",       "light": "Arcs" },
+    "director":      { "full": "Margdarshak",    "light": "SYSTEM" },
+    "offers":        { "full": "Upadesha",       "light": "Offers" },
+    "focus":         { "full": "Dhyana",         "light": "Dhyana" },
+    "preset_24":     { "full": "Ghati 24m",      "light": "24m" },
+    "preset_48":     { "full": "Muhurta 48m",    "light": "48m" },
+    "endless":       { "full": "Endless",        "light": "Endless" },
+    "ledger":        { "full": "Lekha",          "light": "Ledger" },
+    "audio":         { "full": "Nada",           "light": "Nada" },
+    "rhythm":        { "full": "Laya",           "light": "Laya" },
+    "rest":          { "full": "Khali",          "light": "Rest" },
+    "review":        { "full": "Samiksha",       "light": "Review" },
+    "trials":        { "full": "Dvara",          "light": "Trials" },
+    "perks":         { "full": "Puraskara",      "light": "Perks" },
+    "skills":        { "full": "Kala",           "light": "Skills" },
+    "rusty":         { "full": "Supta",          "light": "Rusty" },
+    "views":         { "full": "Drishti",        "light": "Views" },
+    "branches":      { "full": "Shakha",         "light": "Branches" },
+    "routines":      { "full": "Dinacharya",     "light": "Routines" },
+    "seals":         { "full": "Mudra",          "light": "Seals" },
+    "book":          { "full": "Pustaka",        "light": "Book" },
+    "quiet_mode":    { "full": "Mouna",          "light": "Quiet mode" }
+  },
+  "categories": {
+    "Academics":   { "full": "hetu",       "light": "academics",  "school": "Hetu",       "meaning": "Logic and reasoning" },
+    "Work":        { "full": "shilpa",     "light": "work",       "school": "Shilpa",     "meaning": "Craft and skilled work" },
+    "Health":      { "full": "chikitsa",   "light": "health",     "school": "Chikitsa",   "meaning": "Medicine and healing" },
+    "Personal":    { "full": "vyavahara",  "light": "personal",   "school": "Vyavahara",  "meaning": "Daily conduct and dealings" },
+    "Self-Growth": { "full": "adhyatma",   "light": "selfgrowth", "school": "Adhyatma",   "meaning": "Inner science" }
+  },
+  "attributes": {
+    "INT":        { "full": "Buddhi",    "light": "INT",        "meaning": "Discriminating intellect" },
+    "MASTERY":    { "full": "Kaushala",  "light": "MASTERY",    "meaning": "Skill, dexterity" },
+    "VITALITY":   { "full": "Ojas",      "light": "VITALITY",   "meaning": "Vital essence" },
+    "DISCIPLINE": { "full": "Niyama",    "light": "DISCIPLINE", "meaning": "Observance, self-restraint" },
+    "WISDOM":     { "full": "Viveka",    "light": "WISDOM",     "meaning": "Discernment" },
+    "CREATIVITY": { "full": "Pratibha",  "light": "CREATIVITY", "meaning": "Creative insight" },
+    "FOCUS":      { "full": "Dharana",   "light": "FOCUS",      "meaning": "Concentration" },
+    "STRENGTH":   { "full": "Bala",      "light": "STRENGTH",   "meaning": "Strength" }
+  },
+  "glossary": [
+    {
+      "group": "Core & Ranks",
+      "items": [
+        { "term": "Vidyapith",   "plain": "World",        "meaning": "The university-monastery city of learning" },
+        { "term": "Margdarshak", "plain": "Director",     "meaning": "Witness-guide who walks beside you and points the way" },
+        { "term": "Upadesha",    "plain": "Offers",       "meaning": "Counsel or suggested practice from Margdarshak" },
+        { "term": "Karya",       "plain": "Quests",       "meaning": "Task or work to be practiced" },
+        { "term": "Adhyaya",     "plain": "Main arc",     "meaning": "Chapter of a multi-week quest" },
+        { "term": "Anubhava",    "plain": "EXP",          "meaning": "Experience gained from practice" },
+        { "term": "Kala / Supta","plain": "Skills / Rusty","meaning": "The practiced arts; dormant when unpracticed" },
+        { "term": "Jijnasu → Siddha", "plain": "Rank E → S", "meaning": "Inquirer, Shishya, Sadhaka, Nipuna, Acharya, Siddha" }
+      ]
+    },
+    {
+      "group": "Time, Audio & Rhythm",
+      "items": [
+        { "term": "Dhyana",      "plain": "Focus timer",  "meaning": "Sustained meditative focus" },
+        { "term": "Ghati / Muhurta", "plain": "24m / 48m", "meaning": "Traditional time units (60 ghatis per day)" },
+        { "term": "Lekha",       "plain": "Time ledger",  "meaning": "Record and account of sessions" },
+        { "term": "Nada",        "plain": "Audio",        "meaning": "Sound and ambient soundscapes" },
+        { "term": "Laya",        "plain": "Rhythm",       "meaning": "7-beat Rupak tala cycle (3+2+2)" },
+        { "term": "Khali",       "plain": "Rest day",     "meaning": "The unstruck empty beat that belongs to the tala" },
+        { "term": "Tamas / Rajas / Sattva", "plain": "Energy states", "meaning": "Inertia, drive, and balance" }
+      ]
+    },
+    {
+      "group": "Schools & Trials",
+      "items": [
+        { "term": "@hetu / @shilpa / @chikitsa / @vyavahara / @adhyatma", "plain": "Categories", "meaning": "Logic, craft, healing, conduct, inner science (aliases work in both modes)" },
+        { "term": "Dvara",       "plain": "Rank trials",  "meaning": "Gate examination between ranks" },
+        { "term": "Samiksha",    "plain": "Weekly review","meaning": "Reflection and examination" },
+        { "term": "Puraskara",   "plain": "Skill perks",  "meaning": "Milestone reward for practiced skills" }
+      ]
+    },
+    {
+      "group": "Customization & Seals",
+      "items": [
+        { "term": "Drishti",     "plain": "Views",        "meaning": "Saved parser filter views (shortcut V)" },
+        { "term": "Shakha",      "plain": "Branches",     "meaning": "Custom @branch tags under one of the five schools" },
+        { "term": "Dinacharya",  "plain": "Routines",     "meaning": "Daily or weekday recurring tasks that quietly lapse if skipped" },
+        { "term": "Mudra",       "plain": "Seals",        "meaning": "Milestone stamps earned for craft and consistency" },
+        { "term": "Pustaka",     "plain": "Book",         "meaning": "Assembled chronicle volume unlocked at Rank S" },
+        { "term": "Mouna",       "plain": "Quiet mode",   "meaning": "Option to silence the Margdarshak entirely" }
+      ]
+    }
+  ]
+}

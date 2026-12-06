@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 dbus sql network multimedia
+QT += core gui qml quick quickcontrols2 svg dbus sql network multimedia
 
 CONFIG += c++17 release
 TARGET = levelup

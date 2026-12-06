@@ -81,6 +81,49 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap weeklyReview READ weeklyReview NOTIFY stateChanged)
     Q_PROPERTY(QString capacityHint READ capacityHint NOTIFY stateChanged)
 
+    // Morning Check-in
+    Q_PROPERTY(bool todayCheckedIn READ todayCheckedIn NOTIFY stateChanged)
+    Q_PROPERTY(int todaySleepScore READ todaySleepScore NOTIFY stateChanged)
+    Q_PROPERTY(int todayEnergyScore READ todayEnergyScore NOTIFY stateChanged)
+    Q_PROPERTY(QString todayIntention READ todayIntention NOTIFY stateChanged)
+    Q_PROPERTY(QString todayCheckinSummary READ todayCheckinSummary NOTIFY stateChanged)
+
+    // Theme preset & accent settings
+    Q_PROPERTY(QString themePreset READ themePreset WRITE setThemePreset NOTIFY themeSettingsChanged)
+    Q_PROPERTY(bool accentFollowsOmarchy READ accentFollowsOmarchy WRITE setAccentFollowsOmarchy NOTIFY themeSettingsChanged)
+    Q_PROPERTY(QString loreLevel READ loreLevel WRITE setLoreLevel NOTIFY themeSettingsChanged)
+    Q_PROPERTY(QVariantMap loreData READ loreData CONSTANT)
+    Q_PROPERTY(bool walkthroughCompleted READ walkthroughCompleted WRITE setWalkthroughCompleted NOTIFY themeSettingsChanged)
+    Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY themeSettingsChanged)
+    Q_PROPERTY(bool completionSoundEnabled READ completionSoundEnabled WRITE setCompletionSoundEnabled NOTIFY themeSettingsChanged)
+    Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY themeSettingsChanged)
+    Q_PROPERTY(QVariantList chronicleEntries READ chronicleEntries NOTIFY stateChanged)
+
+    // Stage 1: Gate Progress & Unlocks & Sandbox
+    Q_PROPERTY(bool sandboxMode READ sandboxMode WRITE setSandboxMode NOTIFY stateChanged)
+    Q_PROPERTY(QStringList unlockedKeys READ unlockedKeys NOTIFY stateChanged)
+    Q_PROPERTY(double gateLiveHours READ gateLiveHours NOTIFY stateChanged)
+    Q_PROPERTY(double gateLogHours READ gateLogHours NOTIFY stateChanged)
+
+    // Stage 2: Drishti (Views), Shakha (Branches), Dinacharya (Routines)
+    Q_PROPERTY(QVariantList views READ views NOTIFY stateChanged)
+    Q_PROPERTY(QString activeViewQuery READ activeViewQuery WRITE setActiveViewQuery NOTIFY stateChanged)
+    Q_PROPERTY(QString activeViewName READ activeViewName WRITE setActiveViewName NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList shakhas READ shakhas NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList routines READ routines NOTIFY stateChanged)
+    Q_PROPERTY(int drishtiSlotLimit READ drishtiSlotLimit NOTIFY stateChanged)
+    Q_PROPERTY(int shakhaSlotLimit READ shakhaSlotLimit NOTIFY stateChanged)
+    Q_PROPERTY(int dinacharyaSlotLimit READ dinacharyaSlotLimit NOTIFY stateChanged)
+
+    // Stage 3: Mouna, Discoveries, Mudras, Pustaka
+    Q_PROPERTY(bool mounaEnabled READ mounaEnabled WRITE setMounaEnabled NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList discoveries READ discoveries NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap latestDiscovery READ latestDiscovery NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList mudras READ mudras NOTIFY stateChanged)
+    Q_PROPERTY(int earnedMudraCount READ earnedMudraCount NOTIFY stateChanged)
+    Q_PROPERTY(bool pustakaUnlocked READ pustakaUnlocked NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList pustakas READ pustakas NOTIFY stateChanged)
+
     // Dhyana Audio Sanctum: Dual Cliamp + Blanket Integration
     Q_PROPERTY(QString activeAudioApp READ activeAudioApp WRITE setActiveAudioApp NOTIFY audioChanged)
     Q_PROPERTY(bool syncAudioWithDhyana READ syncAudioWithDhyana WRITE setSyncAudioWithDhyana NOTIFY audioChanged)
@@ -171,6 +214,59 @@ public:
     QVariantMap weeklyReview() const { return m_weeklyReview; }
     QString capacityHint() const { return m_capacityHint; }
 
+    // Morning Check-in getters
+    bool todayCheckedIn() const { return m_todayCheckedIn; }
+    int todaySleepScore() const { return m_todaySleepScore; }
+    int todayEnergyScore() const { return m_todayEnergyScore; }
+    QString todayIntention() const { return m_todayIntention; }
+    QString todayCheckinSummary() const;
+
+    // Theme preset & accent getters
+    QString themePreset() const { return m_themePreset; }
+    void setThemePreset(const QString &preset);
+    bool accentFollowsOmarchy() const { return m_accentFollowsOmarchy; }
+    void setAccentFollowsOmarchy(bool follow);
+    QString loreLevel() const { return m_loreLevel; }
+    void setLoreLevel(const QString &level);
+    QVariantMap loreData() const;
+    bool walkthroughCompleted() const;
+    void setWalkthroughCompleted(bool completed);
+    bool reduceMotion() const { return m_reduceMotion; }
+    void setReduceMotion(bool reduce);
+    bool completionSoundEnabled() const { return m_completionSoundEnabled; }
+    void setCompletionSoundEnabled(bool enabled);
+    bool notificationsEnabled() const { return m_notificationsEnabled; }
+    void setNotificationsEnabled(bool enabled);
+    QVariantList chronicleEntries() const { return m_chronicleEntries; }
+
+    bool sandboxMode() const { return m_sandboxMode; }
+    void setSandboxMode(bool enabled);
+    QStringList unlockedKeys() const { return m_unlockedKeys; }
+    double gateLiveHours() const { return m_gateLiveSecs / 3600.0; }
+    double gateLogHours() const { return m_gateLogSecs / 3600.0; }
+
+    QVariantList views() const { return m_views; }
+    QString activeViewQuery() const { return m_activeViewQuery; }
+    void setActiveViewQuery(const QString &query);
+    QString activeViewName() const { return m_activeViewName; }
+    void setActiveViewName(const QString &name);
+    QVariantList shakhas() const { return m_shakhas; }
+    QVariantList routines() const { return m_routines; }
+    int drishtiSlotLimit() const;
+    int shakhaSlotLimit() const;
+    int dinacharyaSlotLimit() const;
+
+    bool mounaEnabled() const { return m_mounaEnabled; }
+    void setMounaEnabled(bool enabled);
+    QVariantList discoveries() const { return m_discoveries; }
+    QVariantMap latestDiscovery() const { return m_latestDiscovery; }
+    QVariantList mudras() const { return m_mudras; }
+    int earnedMudraCount() const { return m_earnedMudraCount; }
+    bool pustakaUnlocked() const;
+    QVariantList pustakas() const { return m_pustakas; }
+    Q_INVOKABLE bool recordChronicleEvent(const QString &eventType, const QVariantMap &context = {});
+    Q_INVOKABLE bool deleteSkill(int skillId);
+
     // Dhyana Audio Sanctum getters
     QString activeAudioApp() const { return m_activeAudioApp; }
     void setActiveAudioApp(const QString &app);
@@ -231,6 +327,7 @@ public:
     Q_INVOKABLE void selectNext();
     Q_INVOKABLE void selectPrevious();
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void openFullApp();
 
     // Dhyana actions
     Q_INVOKABLE bool startQuestSession(int taskId);
@@ -239,6 +336,8 @@ public:
     Q_INVOKABLE bool togglePauseSession();
     Q_INVOKABLE bool stopSession(int assignTaskId = -1, int overrideSecs = -1);
     Q_INVOKABLE bool trimSession(int sessionId, int newMinutes);
+    Q_INVOKABLE bool assignSession(int sessionId, int taskId);
+    Q_INVOKABLE bool logPastSession(int minutes, int taskId = -1);
 
     // Phase 2: Quest Arc & Director actions
     Q_INVOKABLE int addQuestArc(const QString &title, const QString &questType = "main", int xpReward = 100, qint64 expiresAt = 0);
@@ -251,6 +350,7 @@ public:
     Q_INVOKABLE bool startRankTrial(int trialId = -1);
     Q_INVOKABLE bool setSkillPerk(const QString &skillName, int atLevel, const QString &reward);
     Q_INVOKABLE bool submitWeeklyReflection(const QString &reflection);
+    Q_INVOKABLE bool submitMorningCheckin(int sleepScore, int energyScore, const QString &intention = QString());
     Q_INVOKABLE QString exportMarkdownJournal(const QString &targetPath = QString());
 
     // Dhyana Audio Sanctum: Cliamp + Blanket controls
@@ -284,6 +384,32 @@ public:
     Q_INVOKABLE int suggestedMinutesFor(int categoryId, const QString &difficulty) const;
     Q_INVOKABLE QString suggestionHintForInput(const QString &rawInput) const;
 
+    // Stage 1: Unlocks helper
+    Q_INVOKABLE bool hasUnlock(const QString &key) const;
+
+    // Stage 2: Drishti (Views), Shakha (Branches), Dinacharya (Routines)
+    Q_INVOKABLE bool addView(const QString &name, const QString &query);
+    Q_INVOKABLE bool deleteView(int viewId);
+    Q_INVOKABLE void applyView(int viewId);
+    Q_INVOKABLE void clearActiveView();
+    Q_INVOKABLE bool taskMatchesViewQuery(const QVariantMap &task, const QString &query) const;
+
+    Q_INVOKABLE bool addShakha(const QString &name, int categoryId);
+    Q_INVOKABLE bool reparentShakha(int shakhaId, int newCategoryId);
+    Q_INVOKABLE bool deleteShakha(int shakhaId);
+
+    Q_INVOKABLE bool addRoutine(const QString &title, const QString &scheduleType, int categoryId, int shakhaId = -1, const QString &difficulty = "med", int estimatedMinutes = 25);
+    Q_INVOKABLE bool deleteRoutine(int routineId);
+    Q_INVOKABLE bool syncRoutinesForDay(const QDate &day = QDate::currentDate());
+
+    // Stage 3: Discoveries, Mudras, Pustaka, Teach
+    Q_INVOKABLE bool evaluateDiscoveries(bool force = false);
+    Q_INVOKABLE void evaluateMudras();
+    Q_INVOKABLE void syncPustakas();
+    Q_INVOKABLE QString exportPustakaMarkdown(int volume = 1, const QString &targetPath = QString());
+    Q_INVOKABLE QString exportAdhyayaTemplate(int questId, const QString &targetPath = QString());
+    Q_INVOKABLE bool importAdhyayaTemplate(const QString &sourcePath);
+
     // Git hook helpers (opt-in only)
     static bool installGitHook(const QString &repoPath, QString *messageOut = nullptr);
     static bool removeGitHook(const QString &repoPath, QString *messageOut = nullptr);
@@ -310,6 +436,10 @@ signals:
     void errorMessageChanged();
     void dhyanaChanged();
     void audioChanged();
+    void themeSettingsChanged();
+    void questCompletedMoment(int xpGained, bool rankedUp);
+    void gateCeremonyTriggered(const QString &toRank, const QString &pigmentId);
+    void pustakaSceneTriggered(int volume);
 
 private:
     bool initDatabase();
@@ -331,6 +461,11 @@ private:
     QString cliampConfigDir() const;
     QString cliampSocketPath() const;
     void refreshDhyanaState();
+    void rebuildGateProgress();
+    void loadUnlocks();
+    void unlockGateRewards(const QString &toRank);
+    int countedGateSecsForRequired(int requiredSecs) const;
+    void loadChronicleEntries();
     void refreshPhase3State(const QMap<QString, int> &attrMap, const Modifiers &mods);
     void refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods);
     QString effectiveRankForLevel(int level) const;
@@ -338,6 +473,7 @@ private:
     int computeSessionElapsedSecs(int sessionId, qint64 startedAt, qint64 endedAtOrNow) const;
     void setStatusMessage(const QString &msg);
     void setErrorMessage(const QString &msg);
+    void sendDesktopNotification(const QString &title, const QString &body, const QString &urgency = QStringLiteral("normal")) const;
 
     QString m_dbPath;
     QString m_connectionName;
@@ -366,6 +502,25 @@ private:
     QVariantList m_skillPerks;
     QVariantMap m_weeklyReview;
     QString m_capacityHint;
+    bool m_sandboxMode = false;
+    QStringList m_unlockedKeys;
+    int m_gateLiveSecs = 0;
+    int m_gateLogSecs = 0;
+    QVariantList m_views;
+    QString m_activeViewQuery;
+    QString m_activeViewName;
+    QVariantList m_shakhas;
+    QVariantList m_routines;
+    bool m_mounaEnabled = false;
+    QVariantList m_discoveries;
+    QVariantMap m_latestDiscovery;
+    QVariantList m_mudras;
+    int m_earnedMudraCount = 0;
+    QVariantList m_pustakas;
+    bool m_todayCheckedIn = false;
+    int m_todaySleepScore = 0;
+    int m_todayEnergyScore = 0;
+    QString m_todayIntention;
     int m_rhythmDays = 0;
     bool m_todayIsRest = false;
     bool m_comebackActive = false;
@@ -383,6 +538,17 @@ private:
     qint64 m_dhyanaStartedAt = 0;
     bool m_dhyanaPaused = false;
     int m_dhyanaElapsedSecs = 0;
+
+    // Theme preset & accent settings
+    QString m_themePreset = "omarchy";
+    bool m_accentFollowsOmarchy = true;
+    QString m_loreLevel = "full";
+    bool m_walkthroughCompleted = false;
+    bool m_reduceMotion = false;
+    bool m_completionSoundEnabled = false;
+    bool m_notificationsEnabled = true;
+    int m_notifiedDhyanaSessionId = -1;
+    QVariantList m_chronicleEntries;
 
     // Dhyana Audio Sanctum state (Cliamp + Blanket)
     QTimer m_audioPollTimer;

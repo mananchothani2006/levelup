@@ -2,8 +2,8 @@
 Type=Application
 Name=LevelUp
 Name[da]=LevelUp
-Comment=Solo Leveling RPG quest and attribute tracker
-Comment[da]=Solo Leveling RPG missions- og egenskabstracker
+Comment=Local-first RPG life tracker, focus timer, and quest system
+Comment[da]=Lokal RPG-livstracker, fokustimer og missionssystem
 Exec=levelup %f
 Icon=levelup
 Terminal=false

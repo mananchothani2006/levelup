@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QAudioOutput>
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -247,10 +248,25 @@ bool Backend::runMigrations() {
                 "  target_secs INTEGER,"
                 "  origin TEXT CHECK(origin IN ('quest','screen')) NOT NULL DEFAULT 'quest',"
                 "  started_at INTEGER NOT NULL,"
-                "  ended_at INTEGER"
+                "  ended_at INTEGER,"
+                "  is_log INTEGER NOT NULL DEFAULT 0"
                 ");")) {
         setErrorMessage(tr("Migration error on dhyana_sessions: %1").arg(q.lastError().text()));
         return false;
+    }
+
+    // Stage 1: Ensure is_log exists on older dhyana_sessions tables
+    QSet<QString> sessionColumns;
+    if (q.exec("PRAGMA table_info(dhyana_sessions)")) {
+        while (q.next()) {
+            sessionColumns.insert(q.value(1).toString());
+        }
+    }
+    if (!sessionColumns.isEmpty() && !sessionColumns.contains("is_log")) {
+        if (!q.exec("ALTER TABLE dhyana_sessions ADD COLUMN is_log INTEGER NOT NULL DEFAULT 0")) {
+            setErrorMessage(tr("Migration error on dhyana_sessions.is_log: %1").arg(q.lastError().text()));
+            return false;
+        }
     }
 
     if (!q.exec("CREATE TABLE IF NOT EXISTS dhyana_pauses ("
@@ -332,7 +348,175 @@ bool Backend::runMigrations() {
         return false;
     }
 
-    q.exec("PRAGMA user_version = 5;");
+    if (!q.exec("CREATE TABLE IF NOT EXISTS app_settings ("
+                "  key TEXT PRIMARY KEY,"
+                "  value TEXT"
+                ");")) {
+        setErrorMessage(tr("Migration error on app_settings: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS chronicle_entries ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  event_type TEXT NOT NULL,"
+                "  template_id TEXT NOT NULL,"
+                "  line TEXT NOT NULL,"
+                "  parva TEXT NOT NULL,"
+                "  adhyaya_title TEXT DEFAULT '',"
+                "  guna TEXT DEFAULT '',"
+                "  created_date TEXT NOT NULL,"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on chronicle_entries: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS daily_checkins ("
+                "  day TEXT PRIMARY KEY,"
+                "  sleep_score INTEGER NOT NULL CHECK(sleep_score BETWEEN 1 AND 5),"
+                "  energy_score INTEGER NOT NULL CHECK(energy_score BETWEEN 1 AND 5),"
+                "  intention TEXT DEFAULT '',"
+                "  created_at INTEGER NOT NULL"
+                ");")) {
+        setErrorMessage(tr("Migration error on daily_checkins: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    // Stage 1: Gate progress (3h/day cap, live vs offline log) & Unlocks
+    if (!q.exec("CREATE TABLE IF NOT EXISTS gate_progress ("
+                "  day TEXT PRIMARY KEY,"
+                "  live_secs INTEGER NOT NULL DEFAULT 0,"
+                "  log_secs INTEGER NOT NULL DEFAULT 0"
+                ");")) {
+        setErrorMessage(tr("Migration error on gate_progress: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS unlocks ("
+                "  key TEXT PRIMARY KEY,"
+                "  unlocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                "  source TEXT NOT NULL DEFAULT 'gate'"
+                ");")) {
+        setErrorMessage(tr("Migration error on unlocks: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    // Stage 2: Drishti (views), Shakha (shakhas), Dinacharya (routines)
+    if (!q.exec("CREATE TABLE IF NOT EXISTS views ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  name TEXT NOT NULL,"
+                "  query TEXT NOT NULL,"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on views: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS shakhas ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  name TEXT UNIQUE NOT NULL,"
+                "  category_id INTEGER NOT NULL REFERENCES categories(id),"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on shakhas: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS routines ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  title TEXT NOT NULL,"
+                "  schedule_type TEXT CHECK(schedule_type IN ('daily','weekdays')) NOT NULL DEFAULT 'daily',"
+                "  category_id INTEGER NOT NULL REFERENCES categories(id),"
+                "  shakha_id INTEGER REFERENCES shakhas(id) ON DELETE SET NULL,"
+                "  difficulty TEXT CHECK(difficulty IN ('easy','med','hard','epic')) NOT NULL DEFAULT 'med',"
+                "  estimated_minutes INTEGER NOT NULL DEFAULT 25,"
+                "  last_spawned_day TEXT DEFAULT '',"
+                "  active INTEGER NOT NULL DEFAULT 1,"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on routines: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    QSet<QString> stage2TaskColumns;
+    if (q.exec("PRAGMA table_info(tasks)")) {
+        while (q.next())
+            stage2TaskColumns.insert(q.value(1).toString());
+    }
+    if (!stage2TaskColumns.isEmpty()) {
+        if (!stage2TaskColumns.contains("shakha_id"))
+            q.exec("ALTER TABLE tasks ADD COLUMN shakha_id INTEGER REFERENCES shakhas(id) ON DELETE SET NULL");
+        if (!stage2TaskColumns.contains("routine_id"))
+            q.exec("ALTER TABLE tasks ADD COLUMN routine_id INTEGER REFERENCES routines(id) ON DELETE SET NULL");
+        if (!stage2TaskColumns.contains("routine_day"))
+            q.exec("ALTER TABLE tasks ADD COLUMN routine_day TEXT DEFAULT ''");
+    }
+
+    // Stage 3: Discoveries, Mudras, Pustakas
+    if (!q.exec("CREATE TABLE IF NOT EXISTS discoveries ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  kind TEXT NOT NULL,"
+                "  text TEXT NOT NULL,"
+                "  session_count INTEGER NOT NULL DEFAULT 0,"
+                "  created_date TEXT NOT NULL,"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on discoveries: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS mudras ("
+                "  id TEXT PRIMARY KEY,"
+                "  title TEXT NOT NULL,"
+                "  description TEXT NOT NULL,"
+                "  hidden INTEGER NOT NULL DEFAULT 0,"
+                "  earned_at TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on mudras: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS pustakas ("
+                "  volume INTEGER PRIMARY KEY,"
+                "  title TEXT NOT NULL,"
+                "  opened_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                "  sealed_at TIMESTAMP,"
+                "  total_hours REAL NOT NULL DEFAULT 0"
+                ");")) {
+        setErrorMessage(tr("Migration error on pustakas: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (q.exec("SELECT key, value FROM app_settings;")) {
+        while (q.next()) {
+            const QString key = q.value(0).toString();
+            const QString val = q.value(1).toString();
+            if (key == "theme_preset" && !val.isEmpty())
+                m_themePreset = val;
+            else if (key == "accent_follows_omarchy")
+                m_accentFollowsOmarchy = (val != "0" && val != "false");
+            else if (key == "lore_level" && (val == "full" || val == "light"))
+                m_loreLevel = val;
+            else if (key == "walkthrough_completed")
+                m_walkthroughCompleted = (val == "1" || val == "true");
+            else if (key == "reduce_motion")
+                m_reduceMotion = (val == "1" || val == "true");
+            else if (key == "completion_sound")
+                m_completionSoundEnabled = (val == "1" || val == "true");
+            else if (key == "notifications_enabled")
+                m_notificationsEnabled = (val != "0" && val != "false");
+            else if (key == "sandbox_mode")
+                m_sandboxMode = (val == "1" || val == "true");
+            else if (key == "mouna_enabled")
+                m_mounaEnabled = (val == "1" || val == "true");
+        }
+    }
+
+    // Backfill gate_progress from existing dhyana_sessions and load unlocks
+    rebuildGateProgress();
+    loadUnlocks();
+
+    q.exec("PRAGMA user_version = 7;");
     return true;
 }
 
@@ -419,9 +603,19 @@ void Backend::refreshDhyanaState() {
         } else {
             if (!m_dhyanaTick.isActive())
                 m_dhyanaTick.start();
+            if (m_dhyanaMode == "timed" && m_dhyanaTargetSecs > 0
+                && m_dhyanaElapsedSecs >= m_dhyanaTargetSecs
+                && m_notifiedDhyanaSessionId != m_dhyanaSessionId) {
+                m_notifiedDhyanaSessionId = m_dhyanaSessionId;
+                sendDesktopNotification(
+                    tr("Dhyana Block Complete"),
+                    tr("%1 reached %2 — wrap up or continue in overtime.")
+                        .arg(m_dhyanaTaskTitle, formatDurationClock(m_dhyanaTargetSecs)));
+            }
         }
     } else {
         m_dhyanaSessionId = -1;
+        m_notifiedDhyanaSessionId = -1;
         m_dhyanaTaskId = -1;
         m_dhyanaTaskTitle.clear();
         m_dhyanaMode = "endless";
@@ -492,8 +686,9 @@ QString Backend::rankForLevel(int level) {
 }
 
 QString Backend::effectiveRankForLevel(int level) const {
+    Q_UNUSED(level);
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
-    if (!db.isOpen() || level <= 10)
+    if (!db.isOpen())
         return QStringLiteral("E");
 
     QSet<QString> passedGates;
@@ -504,16 +699,17 @@ QString Backend::effectiveRankForLevel(int level) const {
         }
     }
 
+    // Stage 1: Rank is derived from passed hours-based Dvara gates, independent of XP level.
     QString r = QStringLiteral("E");
-    if (level >= 11 && passedGates.contains("E->D")) {
+    if (passedGates.contains("E->D")) {
         r = QStringLiteral("D");
-        if (level >= 26 && passedGates.contains("D->C")) {
+        if (passedGates.contains("D->C")) {
             r = QStringLiteral("C");
-            if (level >= 41 && passedGates.contains("C->B")) {
+            if (passedGates.contains("C->B")) {
                 r = QStringLiteral("B");
-                if (level >= 61 && passedGates.contains("B->A")) {
+                if (passedGates.contains("B->A")) {
                     r = QStringLiteral("A");
-                    if (level >= 86 && passedGates.contains("A->S")) {
+                    if (passedGates.contains("A->S")) {
                         r = QStringLiteral("S");
                     }
                 }
@@ -649,11 +845,11 @@ ParsedTask Backend::parseTaskString(const QString &rawInput, const QDate &refere
     for (const QString &token : tokens) {
         if (token.startsWith('@') && token.size() > 1) {
             const QString cat = token.mid(1).toLower();
-            if (cat == "academics" || cat == "academic") result.categoryId = 1;
-            else if (cat == "work") result.categoryId = 2;
-            else if (cat == "health") result.categoryId = 3;
-            else if (cat == "personal") result.categoryId = 4;
-            else if (cat == "self-growth" || cat == "selfgrowth" || cat == "growth") result.categoryId = 5;
+            if (cat == "academics" || cat == "academic" || cat == "hetu") result.categoryId = 1;
+            else if (cat == "work" || cat == "shilpa") result.categoryId = 2;
+            else if (cat == "health" || cat == "chikitsa") result.categoryId = 3;
+            else if (cat == "personal" || cat == "vyavahara") result.categoryId = 4;
+            else if (cat == "self-growth" || cat == "selfgrowth" || cat == "growth" || cat == "adhyatma") result.categoryId = 5;
             else result.categoryId = 4;
         } else if (token.startsWith('!') && token.size() > 1) {
             const QString diff = token.mid(1).toLower();
@@ -859,14 +1055,39 @@ void Backend::refresh() {
     }
     m_comebackActive = (hasAnyPriorHistory && prev1Idle && prev2Idle && completedToday < 3);
 
+    // Morning Check-in state for today
+    m_todayCheckedIn = false;
+    m_todaySleepScore = 0;
+    m_todayEnergyScore = 0;
+    m_todayIntention.clear();
+    {
+        QSqlQuery ckQ(db);
+        ckQ.prepare("SELECT sleep_score, energy_score, COALESCE(intention, '') FROM daily_checkins WHERE day = ?");
+        ckQ.addBindValue(today.toString(Qt::ISODate));
+        if (ckQ.exec() && ckQ.next()) {
+            m_todayCheckedIn = true;
+            m_todaySleepScore = ckQ.value(0).toInt();
+            m_todayEnergyScore = ckQ.value(1).toInt();
+            m_todayIntention = ckQ.value(2).toString().trimmed();
+        }
+    }
+
     // Phase 2: Gunas state (Tamas, Rajas, Sattva)
+    const bool lowBatteryToday = m_todayCheckedIn && (m_todayEnergyScore <= 2 || m_todaySleepScore <= 2);
+    const int effectiveFatigueThreshold = lowBatteryToday
+        ? std::max(2, mods.fatigueThreshold - 2)
+        : mods.fatigueThreshold;
     m_sattvaBonusActive = false;
-    if (completedToday >= mods.fatigueThreshold || (activeDaysInWindow >= 6 && restDaysInWindow == 0)) {
+    if (completedToday >= effectiveFatigueThreshold || (activeDaysInWindow >= 6 && restDaysInWindow == 0)) {
         m_gunaState = QStringLiteral("Rajas");
-        m_gunaSummary = tr("Rajas (Overdrive) • Take a Rest Day [Shift+R] or 1 deep block");
-    } else if (m_rhythmDays < 2 || m_comebackActive) {
+        m_gunaSummary = lowBatteryToday
+            ? tr("Rajas (Low-Energy Overdrive) • Take a Rest Day [Shift+R] or stop after this block")
+            : tr("Rajas (Overdrive) • Take a Rest Day [Shift+R] or 1 deep block");
+    } else if (m_rhythmDays < 2 || m_comebackActive || (lowBatteryToday && completedToday == 0)) {
         m_gunaState = QStringLiteral("Tamas");
-        m_gunaSummary = tr("Tamas (Inertia) • Start with a 15m !easy activation quest");
+        m_gunaSummary = lowBatteryToday
+            ? tr("Tamas (Low Battery %1/5) • Start with a 15m !easy activation quest").arg(m_todayEnergyScore)
+            : tr("Tamas (Inertia) • Start with a 15m !easy activation quest");
     } else {
         m_gunaState = QStringLiteral("Sattva");
         m_sattvaBonusActive = (m_rhythmDays >= 3 && restDaysInWindow >= 1);
@@ -875,8 +1096,68 @@ void Backend::refresh() {
             : tr("Sattva (Balanced Flow)");
     }
 
+    // Stage 1: Rebuild gate_progress and reload unlocks before refreshing trials
+    rebuildGateProgress();
+    loadUnlocks();
+
     // Phase 3: Compute Calibration, Rank-Up Trials, and Skill Perks before populating m_tasks and m_skills
     refreshPhase3State(attrMap, mods);
+
+    // Stage 2: Load views, shakhas, routines & sync daily/weekday routines
+    m_views.clear();
+    if (q.exec("SELECT id, name, query FROM views ORDER BY id ASC")) {
+        while (q.next()) {
+            QVariantMap vm;
+            vm["id"] = q.value(0).toInt();
+            vm["name"] = q.value(1).toString();
+            vm["query"] = q.value(2).toString();
+            m_views.append(vm);
+        }
+    }
+
+    m_shakhas.clear();
+    if (q.exec("SELECT s.id, s.name, s.category_id, c.name FROM shakhas s JOIN categories c ON s.category_id = c.id ORDER BY s.name ASC")) {
+        while (q.next()) {
+            QVariantMap sm;
+            sm["id"] = q.value(0).toInt();
+            sm["name"] = q.value(1).toString();
+            sm["categoryId"] = q.value(2).toInt();
+            sm["categoryName"] = q.value(3).toString();
+            m_shakhas.append(sm);
+        }
+    }
+
+    syncRoutinesForDay(today);
+
+    m_routines.clear();
+    if (q.exec("SELECT r.id, r.title, r.schedule_type, r.category_id, c.name, COALESCE(r.shakha_id, -1), COALESCE(s.name, ''), "
+               "r.difficulty, r.estimated_minutes, COALESCE(r.last_spawned_day, '') "
+               "FROM routines r JOIN categories c ON r.category_id = c.id "
+               "LEFT JOIN shakhas s ON r.shakha_id = s.id "
+               "WHERE r.active = 1 ORDER BY r.id ASC")) {
+        while (q.next()) {
+            QVariantMap rm;
+            rm["id"] = q.value(0).toInt();
+            rm["title"] = q.value(1).toString();
+            rm["scheduleType"] = q.value(2).toString();
+            rm["categoryId"] = q.value(3).toInt();
+            rm["categoryName"] = q.value(4).toString();
+            rm["shakhaId"] = q.value(5).toInt();
+            rm["shakhaName"] = q.value(6).toString();
+            rm["difficulty"] = q.value(7).toString();
+            rm["estimatedMinutes"] = q.value(8).toInt();
+            rm["lastSpawnedDay"] = q.value(9).toString();
+            m_routines.append(rm);
+        }
+    }
+
+    // Stage 3: Mudras, Discoveries, Pustakas
+    evaluateMudras();
+    evaluateDiscoveries(false);
+    syncPustakas();
+    if (m_mounaEnabled) {
+        m_directorOffers.clear();
+    }
 
     // Fetch active tasks sorted by urgency (deadline first, then difficulty/priority, then newest)
     m_tasks.clear();
@@ -885,9 +1166,11 @@ void Backend::refresh() {
     const QString todayIsoStr = today.toString(Qt::ISODate);
     if (q.exec("SELECT t.id, t.title, c.name, t.difficulty, t.estimated_minutes, COALESCE(t.deadline, ''), "
                "COALESCE(t.tracked_secs, 0), COALESCE(t.quest_id, -1), COALESCE(q.title, ''), "
-               "COALESCE(t.source, 'user'), COALESCE(t.director_reason, ''), COALESCE(t.partial_xp_awarded, 0) "
+               "COALESCE(t.source, 'user'), COALESCE(t.director_reason, ''), COALESCE(t.partial_xp_awarded, 0), "
+               "COALESCE(t.shakha_id, -1), COALESCE(sk.name, ''), COALESCE(t.routine_id, -1) "
                "FROM tasks t JOIN categories c ON t.category_id = c.id "
                "LEFT JOIN quests q ON t.quest_id = q.id "
+               "LEFT JOIN shakhas sk ON t.shakha_id = sk.id "
                "WHERE t.status = 'active' "
                "ORDER BY CASE WHEN t.deadline IS NULL OR t.deadline = '' THEN 1 ELSE 0 END ASC, "
                "t.deadline ASC, "
@@ -906,6 +1189,9 @@ void Backend::refresh() {
             const QString source = q.value(9).toString();
             const QString directorReason = q.value(10).toString();
             const int partialXpAwarded = q.value(11).toInt();
+            const int shakhaId = q.value(12).toInt();
+            const QString shakhaName = q.value(13).toString();
+            const int routineId = q.value(14).toInt();
             const bool isTiming = (m_dhyanaSessionId > 0 && m_dhyanaTaskId == taskId);
             const int totalTrackedSecs = storedTrackedSecs + (isTiming ? m_dhyanaElapsedSecs : 0);
 
@@ -996,6 +1282,9 @@ void Backend::refresh() {
             item["questId"] = questId;
             item["questTitle"] = questTitle;
             item["source"] = source;
+            item["shakhaId"] = shakhaId;
+            item["shakhaName"] = shakhaName;
+            item["routineId"] = routineId;
             item["directorReason"] = directorReason;
             item["partialXpAwarded"] = partialXpAwarded;
             item["unbankedPartialXp"] = unbankedPartialXp;
@@ -1018,12 +1307,26 @@ void Backend::refresh() {
                 typicalDailyMins = std::max(30, static_cast<int>(std::round((totalFocusSecs / 60.0) / focusDays)));
             }
         }
+        if (m_todayCheckedIn) {
+            double energyScale = 1.0;
+            if (m_todayEnergyScore <= 2 || (m_todaySleepScore <= 2 && m_todayEnergyScore <= 3))
+                energyScale = 0.70;
+            else if (m_todayEnergyScore >= 4 && m_todaySleepScore >= 4)
+                energyScale = 1.15;
+            typicalDailyMins = std::max(30, static_cast<int>(std::round(typicalDailyMins * energyScale)));
+        }
         if (targetPlannedMins > typicalDailyMins) {
-            m_capacityHint = tr("Capacity: Planned quests total %1h (%2m) — typical daily focus is ~%3h (%4m)")
-                .arg(QString::number(targetPlannedMins / 60.0, 'f', 1))
-                .arg(targetPlannedMins)
-                .arg(QString::number(typicalDailyMins / 60.0, 'f', 1))
-                .arg(typicalDailyMins);
+            m_capacityHint = m_todayCheckedIn
+                ? tr("Capacity: Planned quests total %1h (%2m) — today's energy-adjusted focus is ~%3h (%4m)")
+                    .arg(QString::number(targetPlannedMins / 60.0, 'f', 1))
+                    .arg(targetPlannedMins)
+                    .arg(QString::number(typicalDailyMins / 60.0, 'f', 1))
+                    .arg(typicalDailyMins)
+                : tr("Capacity: Planned quests total %1h (%2m) — typical daily focus is ~%3h (%4m)")
+                    .arg(QString::number(targetPlannedMins / 60.0, 'f', 1))
+                    .arg(targetPlannedMins)
+                    .arg(QString::number(typicalDailyMins / 60.0, 'f', 1))
+                    .arg(typicalDailyMins);
         } else {
             m_capacityHint.clear();
         }
@@ -1153,18 +1456,24 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
     struct GateSpec {
         const char *fromRank;
         const char *toRank;
-        int minLevel;
+        int requiredHours;
         const char *minAttr;
         int minAttrVal;
         const char *title;
         int xpReward;
+        const char *unlocksPreview;
     };
     static const GateSpec kGates[] = {
-        {"E", "D", 11, "DISCIPLINE", 5, "Trial of Rank D: The Disciplined Vanguard", 150},
-        {"D", "C", 26, "FOCUS", 15, "Trial of Rank C: Deep Focus Crucible", 300},
-        {"C", "B", 41, "MASTERY", 25, "Trial of Rank B: Master Artisan's Gauntlet", 500},
-        {"B", "A", 61, "INT", 35, "Trial of Rank A: Sovereign Architect's Trial", 800},
-        {"A", "S", 86, "STRENGTH", 50, "Trial of Rank S: Monarch's Ascension", 1200},
+        {"E", "D", 25, "DISCIPLINE", 0, "Trial of Rank D: Shishya", 150,
+         "Drishti (2), Shakha (3), Pigment Kajal, 1-page Gate Record"},
+        {"D", "C", 75, "FOCUS", 15, "Trial of Rank C: Sadhaka", 300,
+         "Dinacharya (3), Drishti (4), Deep Samiksha, Pigment Hari, Kala Pages (L10+)"},
+        {"C", "B", 150, "MASTERY", 0, "Trial of Rank B: Nipuna", 500,
+         "Weekly Counsel, Drishti (6), Shakha (8), Dinacharya (8), Pigment Diya, Adhyaya Summaries"},
+        {"B", "A", 300, "INT", 0, "Trial of Rank A: Acharya", 800,
+         "Teach (Adhyaya export), Custom Accent & Surface Editor, Year Page"},
+        {"A", "S", 500, "STRENGTH", 0, "Trial of Rank S: Siddha", 1200,
+         "Drishti (12), Mouna (Quiet Mode), Pustaka Revealed"},
     };
 
     for (const GateSpec &g : kGates) {
@@ -1178,7 +1487,7 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
                        "VALUES (?, ?, ?, ?, ?, 'pending')");
             iq.addBindValue(QLatin1String(g.fromRank));
             iq.addBindValue(QLatin1String(g.toRank));
-            iq.addBindValue(g.minLevel);
+            iq.addBindValue(g.requiredHours);
             iq.addBindValue(QLatin1String(g.minAttr));
             iq.addBindValue(g.minAttrVal);
             iq.exec();
@@ -1187,16 +1496,18 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
 
     // Sync any active trial whose linked quest arc has been completed
     QSqlQuery syncQ(db);
-    if (syncQ.exec("SELECT t.id, t.quest_id, q.status FROM trials t "
+    if (syncQ.exec("SELECT t.id, t.quest_id, q.status, t.to_rank FROM trials t "
                    "JOIN quests q ON t.quest_id = q.id WHERE t.status = 'active'")) {
         while (syncQ.next()) {
             const int tid = syncQ.value(0).toInt();
             const QString qStatus = syncQ.value(2).toString();
+            const QString syncedToRank = syncQ.value(3).toString();
             if (qStatus == "completed") {
                 QSqlQuery uq(db);
                 uq.prepare("UPDATE trials SET status = 'passed', completed_at = CURRENT_TIMESTAMP WHERE id = ?");
                 uq.addBindValue(tid);
                 uq.exec();
+                unlockGateRewards(syncedToRank);
             }
         }
     }
@@ -1210,33 +1521,138 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
         ruq.exec();
     }
 
+    // Gather extra gate prerequisites from quests and skills
+    int totalAdhyayas = 0;
+    int closedAdhyayas = 0;
+    int closedAdhyayas10Plus = 0;
+    int kalaL10Plus = 0;
+    {
+        QSqlQuery aq(db);
+        if (aq.exec("SELECT q.status, (SELECT COUNT(*) FROM tasks t WHERE t.quest_id = q.id AND t.status = 'completed') "
+                    "FROM quests q")) {
+            while (aq.next()) {
+                totalAdhyayas++;
+                if (aq.value(0).toString() == "completed") {
+                    closedAdhyayas++;
+                    if (aq.value(1).toInt() >= 10)
+                        closedAdhyayas10Plus++;
+                }
+            }
+        }
+        QSqlQuery sq(db);
+        if (sq.exec("SELECT COUNT(*) FROM skills WHERE level >= 10") && sq.next())
+            kalaL10Plus = sq.value(0).toInt();
+    }
+
+    // 7-day cooldown between gates
+    int cooldownDaysRemaining = 0;
+    {
+        QSqlQuery cdQ(db);
+        if (cdQ.exec("SELECT MAX(completed_at) FROM trials WHERE status = 'passed' AND completed_at IS NOT NULL") && cdQ.next()) {
+            const QString lastStr = cdQ.value(0).toString();
+            if (!lastStr.isEmpty()) {
+                QDateTime lastDt = QDateTime::fromString(lastStr, Qt::ISODate);
+                if (!lastDt.isValid())
+                    lastDt = QDateTime::fromString(lastStr, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+                if (lastDt.isValid()) {
+                    lastDt.setTimeZone(QTimeZone::utc());
+                    const qint64 secsElapsed = lastDt.secsTo(QDateTime::currentDateTimeUtc());
+                    const qint64 cooldownSecs = 7LL * 86400LL;
+                    if (secsElapsed < cooldownSecs) {
+                        cooldownDaysRemaining = static_cast<int>((cooldownSecs - secsElapsed + 86399) / 86400);
+                    }
+                }
+            }
+        }
+    }
+
     m_rankTrials.clear();
     QSqlQuery tq(db);
     if (tq.exec("SELECT id, from_rank, to_rank, min_level, min_attr, min_attr_val, COALESCE(quest_id, -1), status, COALESCE(completed_at, '') "
-                "FROM trials ORDER BY min_level ASC, id ASC")) {
+                "FROM trials ORDER BY id ASC")) {
         while (tq.next()) {
             const int id = tq.value(0).toInt();
             const QString fromRank = tq.value(1).toString();
             const QString toRank = tq.value(2).toString();
-            const int minLvl = tq.value(3).toInt();
-            const QString minAttr = tq.value(4).toString();
-            const int minAttrVal = tq.value(5).toInt();
+            const int dbMinAttrVal = tq.value(5).toInt();
             const int questId = tq.value(6).toInt();
             const QString dbStatus = tq.value(7).toString();
             const QString completedAt = tq.value(8).toString();
 
-            const int attrCurrent = attrMap.value(minAttr, 0);
-            const bool eligible = (dbStatus == "pending") && (m_level >= minLvl) && (attrCurrent >= minAttrVal) && (m_rank == fromRank);
-
             QString trialTitle = QString("Trial of Rank %1").arg(toRank);
             int xpReward = 150;
+            int requiredHours = 25;
+            QString minAttr = tq.value(4).toString();
+            int minAttrVal = dbMinAttrVal;
+            QString unlocksPreview;
             for (const GateSpec &g : kGates) {
                 if (fromRank == QLatin1String(g.fromRank) && toRank == QLatin1String(g.toRank)) {
                     trialTitle = QString::fromUtf8(g.title);
                     xpReward = g.xpReward;
+                    requiredHours = g.requiredHours;
+                    minAttr = QLatin1String(g.minAttr);
+                    minAttrVal = g.minAttrVal;
+                    unlocksPreview = QString::fromUtf8(g.unlocksPreview);
                     break;
                 }
             }
+
+            const int requiredSecs = requiredHours * 3600;
+            const int countedSecs = countedGateSecsForRequired(requiredSecs);
+            const double countedHours = std::round((countedSecs / 3600.0) * 10.0) / 10.0;
+            const double liveHours = std::round((m_gateLiveSecs / 3600.0) * 10.0) / 10.0;
+            const double logHoursCounted = std::round((std::min(m_gateLogSecs, requiredSecs / 4) / 3600.0) * 10.0) / 10.0;
+            const bool hoursMet = countedSecs >= requiredSecs;
+
+            QVariantList checklist;
+            auto addCheck = [&checklist](const QString &label, bool met) {
+                QVariantMap c;
+                c["label"] = label;
+                c["met"] = met;
+                checklist.append(c);
+            };
+            addCheck(tr("%1h / %2h counted Dhyana (max 3h/day, log ≤25%)")
+                         .arg(countedHours, 0, 'f', 1)
+                         .arg(requiredHours),
+                     hoursMet);
+
+            bool extraMet = true;
+            QString extraSummary;
+            const int attrCurrent = attrMap.value(minAttr, 0);
+            if (toRank == "D") {
+                const bool hasArc = totalAdhyayas >= 1;
+                extraMet = hasArc;
+                addCheck(tr("Start at least 1 Adhyaya (%1/1)").arg(std::min(1, totalAdhyayas)), hasArc);
+                extraSummary = tr("1 Adhyaya started");
+            } else if (toRank == "C") {
+                const bool focusMet = attrCurrent >= minAttrVal;
+                extraMet = focusMet;
+                addCheck(tr("FOCUS %1/%2").arg(attrCurrent).arg(minAttrVal), focusMet);
+                extraSummary = tr("FOCUS %1/%2").arg(attrCurrent).arg(minAttrVal);
+            } else if (toRank == "B") {
+                const bool closedMet = closedAdhyayas >= 1;
+                extraMet = closedMet;
+                addCheck(tr("Close 1 Adhyaya (%1/1)").arg(std::min(1, closedAdhyayas)), closedMet);
+                extraSummary = tr("1 closed Adhyaya (%1/1)").arg(std::min(1, closedAdhyayas));
+            } else if (toRank == "A") {
+                const bool closed10Met = closedAdhyayas10Plus >= 1;
+                extraMet = closed10Met;
+                addCheck(tr("Close 1 Adhyaya with 10+ Karya (%1/1)").arg(std::min(1, closedAdhyayas10Plus)), closed10Met);
+                extraSummary = tr("1 closed Adhyaya w/ 10+ Karya");
+            } else if (toRank == "S") {
+                const bool twoClosed = closedAdhyayas >= 2;
+                const bool kalaMet = kalaL10Plus >= 1;
+                extraMet = twoClosed && kalaMet;
+                addCheck(tr("Close 2 Adhyayas (%1/2)").arg(std::min(2, closedAdhyayas)), twoClosed);
+                addCheck(tr("Reach Lv.10+ in 1 Kala (%1/1)").arg(std::min(1, kalaL10Plus)), kalaMet);
+                extraSummary = tr("2 closed Adhyayas + 1 Kala L10+");
+            }
+
+            if (cooldownDaysRemaining > 0 && dbStatus == "pending" && m_rank == fromRank) {
+                addCheck(tr("7-day gate cooldown (%1d remaining)").arg(cooldownDaysRemaining), false);
+            }
+
+            const bool eligible = (dbStatus == "pending") && (m_rank == fromRank) && hoursMet && extraMet && (cooldownDaysRemaining == 0);
 
             QString uiStatus = dbStatus;
             if (dbStatus == "pending") {
@@ -1249,7 +1665,14 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
             tm["toRank"] = toRank;
             tm["title"] = trialTitle;
             tm["xpReward"] = xpReward;
-            tm["minLevel"] = minLvl;
+            tm["minLevel"] = requiredHours;
+            tm["requiredHours"] = requiredHours;
+            tm["countedHours"] = countedHours;
+            tm["liveHours"] = liveHours;
+            tm["logHoursCounted"] = logHoursCounted;
+            tm["cooldownDaysRemaining"] = cooldownDaysRemaining;
+            tm["checklist"] = checklist;
+            tm["unlocksPreview"] = unlocksPreview;
             tm["minAttr"] = minAttr;
             tm["minAttrVal"] = minAttrVal;
             tm["attrCurrent"] = attrCurrent;
@@ -1257,12 +1680,10 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
             tm["status"] = uiStatus;
             tm["eligible"] = eligible;
             tm["completedAt"] = completedAt;
-            tm["requirementSummary"] = tr("Lv.%1 (now %2) • %3 %4/%5")
-                .arg(minLvl)
-                .arg(m_level)
-                .arg(minAttr)
-                .arg(attrCurrent)
-                .arg(minAttrVal);
+            tm["requirementSummary"] = tr("%1h / %2h • %3")
+                .arg(countedHours, 0, 'f', 1)
+                .arg(requiredHours)
+                .arg(extraSummary);
             m_rankTrials.append(tm);
         }
     }
@@ -1405,6 +1826,8 @@ void Backend::refreshPhase3State(const QMap<QString, int> &attrMap, const Modifi
         .arg(xpGained7d)
         .arg(m_rhythmDays)
         .arg(m_gunaState);
+
+    loadChronicleEntries();
 }
 
 void Backend::refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods) {
@@ -1887,7 +2310,33 @@ bool Backend::addTask(const QString &rawSpec) {
     if (!db.isOpen())
         return false;
 
-    const ParsedTask parsed = parseTaskString(rawSpec);
+    ParsedTask parsed = parseTaskString(rawSpec);
+    int shakhaId = -1;
+    // Stage 2: Check @branch tokens against custom Shakhas (preserving built-in school & lore aliases)
+    {
+        static const QSet<QString> kBuiltInCats{
+            "academics", "academic", "hetu",
+            "work", "shilpa",
+            "health", "chikitsa",
+            "personal", "vyavahara",
+            "self-growth", "selfgrowth", "growth", "adhyatma"
+        };
+        const QStringList tokens = rawSpec.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        for (const QString &tok : tokens) {
+            if (tok.startsWith('@') && tok.size() > 1) {
+                const QString tag = tok.mid(1).toLower();
+                if (!kBuiltInCats.contains(tag)) {
+                    QSqlQuery skQ(db);
+                    skQ.prepare("SELECT id, category_id FROM shakhas WHERE LOWER(name) = ? LIMIT 1");
+                    skQ.addBindValue(tag);
+                    if (skQ.exec() && skQ.next()) {
+                        shakhaId = skQ.value(0).toInt();
+                        parsed.categoryId = skQ.value(1).toInt();
+                    }
+                }
+            }
+        }
+    }
     int priority = 1;
     if (parsed.difficulty == "epic") priority = 4;
     else if (parsed.difficulty == "hard") priority = 3;
@@ -1896,8 +2345,8 @@ bool Backend::addTask(const QString &rawSpec) {
     const int questId = parsed.questArc.isEmpty() ? -1 : ensureQuestArcByName(parsed.questArc);
 
     QSqlQuery q(db);
-    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline, quest_id) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline, quest_id, shakha_id) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(parsed.title);
     q.addBindValue(parsed.categoryId);
     q.addBindValue(parsed.difficulty);
@@ -1905,6 +2354,7 @@ bool Backend::addTask(const QString &rawSpec) {
     q.addBindValue(priority);
     q.addBindValue(parsed.deadline.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(parsed.deadline));
     q.addBindValue(questId > 0 ? QVariant(questId) : QVariant(QMetaType(QMetaType::Int)));
+    q.addBindValue(shakhaId > 0 ? QVariant(shakhaId) : QVariant(QMetaType(QMetaType::Int)));
     if (!q.exec()) {
         setErrorMessage(tr("Could not add task: %1").arg(q.lastError().text()));
         return false;
@@ -2157,6 +2607,13 @@ bool Backend::stopSession(int assignTaskId, int overrideSecs) {
     }
 
     refresh();
+    if (elapsed >= 24 * 60) {
+        QVariantMap ctx;
+        ctx["title"] = loggedTitle;
+        ctx["minutes"] = std::max(1, elapsed / 60);
+        ctx["ghatis"] = std::max(1, elapsed / (24 * 60));
+        recordChronicleEvent(QStringLiteral("dhyana_ghati"), ctx);
+    }
     setStatusMessage(tr("Dhyana logged %1 on \"%2\"").arg(formatDurationClock(elapsed), loggedTitle));
     return true;
 }
@@ -2306,6 +2763,7 @@ bool Backend::claimPartialCredit(int taskId) {
 
     db.commit();
     refresh();
+
     setStatusMessage(tr("Banked +%1 partial XP from %2m on \"%3\"").arg(deltaXp).arg(trackedMins).arg(title));
     return true;
 }
@@ -2701,6 +3159,7 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
                     passQ.prepare("UPDATE trials SET status = 'passed', completed_at = CURRENT_TIMESTAMP WHERE id = ?");
                     passQ.addBindValue(passedTrialId);
                     passQ.exec();
+                    unlockGateRewards(trialToRank);
                 }
 
                 if (arcReward > 0 || passedTrialId > 0) {
@@ -2747,8 +3206,72 @@ bool Backend::completeTaskWithFocus(int taskId, const QString &sourceMode, doubl
     db.commit();
     refresh();
 
+    // Record at most one quiet Itihasa chronicle line for today's most notable event
+    bool rankedUp = false;
+    {
+        QVariantMap ctx;
+        ctx["title"] = title;
+        ctx["xp"] = xpGained;
+        if (bonusTag.contains(QStringLiteral("RANK TRIAL PASSED"))) {
+            rankedUp = true;
+            ctx["force"] = true;
+            recordChronicleEvent(QStringLiteral("dvara_opened"), ctx);
+            QString pigmentId;
+            if (m_rank == "D") pigmentId = QStringLiteral("kajal");
+            else if (m_rank == "C") pigmentId = QStringLiteral("hari");
+            else if (m_rank == "B") pigmentId = QStringLiteral("diya");
+            emit gateCeremonyTriggered(m_rank, pigmentId);
+        } else if (questId > 0 && bonusTag.contains(QStringLiteral("Arc \""))) {
+            QSqlQuery aq(db);
+            aq.prepare("SELECT title, (SELECT COUNT(*) FROM tasks WHERE quest_id = ? AND status = 'completed'), "
+                       "(SELECT COALESCE(SUM(tracked_secs), 0) FROM tasks WHERE quest_id = ?) FROM quests WHERE id = ?");
+            aq.addBindValue(questId);
+            aq.addBindValue(questId);
+            aq.addBindValue(questId);
+            if (aq.exec() && aq.next()) {
+                ctx["arc"] = aq.value(0).toString();
+                ctx["arc_quests"] = aq.value(1).toInt();
+                ctx["arc_hours"] = QString::number(std::max(1, (aq.value(2).toInt() + 1800) / 3600));
+            }
+            recordChronicleEvent(QStringLiteral("arc_closed"), ctx);
+        } else if (m_comebackActive) {
+            ctx["gap_days"] = 3;
+            recordChronicleEvent(QStringLiteral("comeback"), ctx);
+        } else if (m_rhythmDays >= 7) {
+            recordChronicleEvent(QStringLiteral("laya_milestone"), ctx);
+        } else {
+            recordChronicleEvent(QStringLiteral("quest_completed"), ctx);
+        }
+    }
+
     if (trackedSecs > 0) {
         bonusTag += tr(" • %1m eff").arg(rewardMinutes);
+    }
+
+    emit questCompletedMoment(xpGained, rankedUp);
+    if (m_completionSoundEnabled && qEnvironmentVariableIsEmpty("LEVELUP_AUDIO_TEST_MODE")) {
+        static QMediaPlayer *s_pluckPlayer = nullptr;
+        static QAudioOutput *s_pluckOut = nullptr;
+        if (!s_pluckPlayer) {
+            s_pluckPlayer = new QMediaPlayer(QCoreApplication::instance());
+            s_pluckOut = new QAudioOutput(QCoreApplication::instance());
+            s_pluckOut->setVolume(0.35);
+            s_pluckPlayer->setAudioOutput(s_pluckOut);
+            s_pluckPlayer->setSource(QUrl(QStringLiteral("qrc:/audio/tanpura_pluck.wav")));
+        }
+        s_pluckPlayer->setPosition(0);
+        s_pluckPlayer->play();
+    }
+
+    if (rankedUp) {
+        sendDesktopNotification(
+            tr("Rank Up! Rank %1").arg(newRank),
+            tr("Reached Level %1 (Rank %2) • +%3 XP").arg(currentLvl).arg(newRank).arg(xpGained));
+    } else if (leveledUp) {
+        sendDesktopNotification(
+            tr("Level Up! Level %1").arg(currentLvl),
+            tr("Reached Level %1 (Rank %2) • +%3 XP").arg(currentLvl).arg(newRank).arg(xpGained),
+            QStringLiteral("low"));
     }
 
     if (leveledUp) {
@@ -2779,6 +3302,7 @@ bool Backend::toggleRestDay() {
         q.addBindValue(todayIso);
         q.exec();
         refresh();
+        recordChronicleEvent(QStringLiteral("khali_kept"), {});
         setStatusMessage(tr("Rest day declared — Rhythm preserved (%1/7 days)").arg(m_rhythmDays));
     }
     return true;
@@ -2887,6 +3411,21 @@ bool Backend::undoLastEvent() {
             trRevert.prepare("UPDATE trials SET status = 'active', completed_at = NULL WHERE id = ?");
             trRevert.addBindValue(modsObj.value("trial_passed_id").toInt());
             trRevert.exec();
+            const QString revertedToRank = modsObj.value("trial_to_rank").toString();
+            static const QMap<QString, QStringList> kGateUnlockKeys{
+                {"D", {"drishti.2", "shakha.3", "pigment.kajal", "record.gate"}},
+                {"C", {"dinacharya.3", "drishti.4", "samiksha.deep", "pigment.hari", "record.kala"}},
+                {"B", {"counsel.weekly", "drishti.6", "shakha.8", "dinacharya.8", "pigment.diya", "record.adhyaya"}},
+                {"A", {"teach.export", "surface.editor", "record.year"}},
+                {"S", {"drishti.12", "mouna", "pustaka"}},
+            };
+            for (const QString &uk : kGateUnlockKeys.value(revertedToRank)) {
+                QSqlQuery delUnlock(db);
+                delUnlock.prepare("DELETE FROM unlocks WHERE key = ? AND source = 'gate'");
+                delUnlock.addBindValue(uk);
+                delUnlock.exec();
+            }
+            loadUnlocks();
         }
     } else if (!taskIdVar.isNull()) {
         const int taskId = taskIdVar.toInt();
@@ -2994,6 +3533,7 @@ bool Backend::undoLastEvent() {
 
     db.commit();
     refresh();
+
     setStatusMessage(tr("Undid event #%1 (-%2 XP)").arg(eventId).arg(xpAmount));
     return true;
 }
@@ -3124,6 +3664,10 @@ QVariantMap Backend::statusJson() const {
     out["calibration_sample_count"] = m_calibrationSampleCount;
     out["calibration_summary"] = m_calibrationSummary;
     out["capacity_hint"] = m_capacityHint;
+    out["today_checked_in"] = m_todayCheckedIn;
+    out["today_sleep_score"] = m_todaySleepScore;
+    out["today_energy_score"] = m_todayEnergyScore;
+    out["today_intention"] = m_todayIntention;
     out["cliamp_running"] = m_cliampRunning;
     out["cliamp_state"] = m_cliampState;
     out["cliamp_title"] = m_cliampTitle;
@@ -3461,6 +4005,48 @@ bool Backend::setSkillPerk(const QString &skillName, int atLevel, const QString 
     return true;
 }
 
+QString Backend::todayCheckinSummary() const {
+    if (!m_todayCheckedIn)
+        return tr("Check-in pending [G]");
+    if (m_todayIntention.isEmpty())
+        return tr("Sleep %1/5 · Energy %2/5").arg(m_todaySleepScore).arg(m_todayEnergyScore);
+    return tr("Sleep %1/5 · Energy %2/5 · %3")
+        .arg(m_todaySleepScore)
+        .arg(m_todayEnergyScore)
+        .arg(m_todayIntention);
+}
+
+bool Backend::submitMorningCheckin(int sleepScore, int energyScore, const QString &intention) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    const int sleep = std::clamp(sleepScore, 1, 5);
+    const int energy = std::clamp(energyScore, 1, 5);
+    const QString cleanIntention = intention.trimmed();
+    const QString todayStr = QDate::currentDate().toString(Qt::ISODate);
+    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
+
+    QSqlQuery q(db);
+    q.prepare("INSERT OR REPLACE INTO daily_checkins (day, sleep_score, energy_score, intention, created_at) "
+              "VALUES (?, ?, ?, ?, ?)");
+    q.addBindValue(todayStr);
+    q.addBindValue(sleep);
+    q.addBindValue(energy);
+    q.addBindValue(cleanIntention);
+    q.addBindValue(nowSecs);
+    if (!q.exec()) {
+        setErrorMessage(tr("Could not save morning check-in: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    refresh();
+    setStatusMessage(cleanIntention.isEmpty()
+        ? tr("Morning check-in saved: Sleep %1/5 · Energy %2/5").arg(sleep).arg(energy)
+        : tr("Morning check-in saved: Energy %1/5 — %2").arg(energy).arg(cleanIntention));
+    return true;
+}
+
 bool Backend::submitWeeklyReflection(const QString &reflection) {
     const QString clean = reflection.trimmed();
     if (clean.isEmpty()) {
@@ -3546,6 +4132,7 @@ bool Backend::submitWeeklyReflection(const QString &reflection) {
 
     db.commit();
     refresh();
+
     setStatusMessage(tr("Weekly reflection saved (%1) • +%2 XP & +1 WISDOM").arg(weekKey).arg(xpReward));
     return true;
 }
@@ -3568,6 +4155,8 @@ QString Backend::exportMarkdownJournal(const QString &targetPath) {
     lines << QString("- **EXP**: %1 / %2 (%3%)").arg(m_totalXp).arg(m_requiredXp).arg(m_xpPercentage);
     lines << QString("- **7-Day Rhythm**: %1/7 days (%2)").arg(m_rhythmDays).arg(m_gunaSummary);
     lines << QString("- **Estimate Calibration**: %1").arg(m_calibrationSummary);
+    if (m_todayCheckedIn)
+        lines << QString("- **Today's Check-in**: %1").arg(todayCheckinSummary());
     if (!m_capacityHint.isEmpty())
         lines << QString("- **Planning Note**: %1").arg(m_capacityHint);
     lines << QString();
@@ -3700,20 +4289,20 @@ struct BlanketSoundDef {
 };
 
 static const BlanketSoundDef kBlanketSoundDefs[] = {
-    {"rain",         "Rain",         "Nature",    "🌧"},
-    {"storm",        "Storm",        "Nature",    "⛈"},
-    {"wind",         "Wind",         "Nature",    "🌬"},
-    {"waves",        "Waves",        "Nature",    "🌊"},
-    {"stream",       "Stream",       "Nature",    "💧"},
-    {"birds",        "Birds",        "Nature",    "🐦"},
-    {"summer-night", "Summer Night", "Nature",    "🌙"},
-    {"train",        "Train",        "Travel",    "🚆"},
-    {"boat",         "Boat",         "Travel",    "⛵"},
-    {"city",         "City",         "Travel",    "🏙"},
-    {"coffee-shop",  "Coffee Shop",  "Interiors", "☕"},
-    {"fireplace",    "Fireplace",    "Interiors", "🔥"},
-    {"pink-noise",   "Pink Noise",   "Noise",     "〰"},
-    {"white-noise",  "White Noise",  "Noise",     "▒"}
+    {"rain",         "Rain",         "Nature",    "rain"},
+    {"storm",        "Storm",        "Nature",    "storm"},
+    {"wind",         "Wind",         "Nature",    "wind"},
+    {"waves",        "Waves",        "Nature",    "waves"},
+    {"stream",       "Stream",       "Nature",    "stream"},
+    {"birds",        "Birds",        "Nature",    "birds"},
+    {"summer-night", "Summer Night", "Nature",    "summer-night"},
+    {"train",        "Train",        "Travel",    "train"},
+    {"boat",         "Boat",         "Travel",    "boat"},
+    {"city",         "City",         "Travel",    "city"},
+    {"coffee-shop",  "Coffee Shop",  "Interiors", "coffee-shop"},
+    {"fireplace",    "Fireplace",    "Interiors", "fireplace"},
+    {"pink-noise",   "Pink Noise",   "Noise",     "pink-noise"},
+    {"white-noise",  "White Noise",  "Noise",     "white-noise"}
 };
 
 QString Backend::cliampConfigDir() const {
@@ -4266,7 +4855,7 @@ void Backend::handleCliampJobResult(const QJsonObject &jobObj) {
             m_allCliampTracks.clear();
         }
 
-        int idxOffset = m_allCliampTracks.size();
+        const int idxOffset = m_pendingTracksOffset;
         for (int i = 0; i < arr.size(); ++i) {
             const QJsonObject to = arr.at(i).toObject();
             const QString path = to.value(QStringLiteral("path")).toString();
@@ -4274,14 +4863,20 @@ void Backend::handleCliampJobResult(const QJsonObject &jobObj) {
             const QString artist = to.value(QStringLiteral("artist")).toString();
             const QString album = to.value(QStringLiteral("album")).toString();
             const int dur = static_cast<int>(std::round(to.value(QStringLiteral("duration_secs")).toDouble(0.0)));
+            const bool unplayableSpotify = path.startsWith(QStringLiteral("spotify:"))
+                && ((to.contains(QStringLiteral("playable")) && !to.value(QStringLiteral("playable")).toBool(true))
+                    || (title.trimmed().isEmpty() && artist.trimmed().isEmpty() && dur <= 0));
+            if (unplayableSpotify)
+                continue;
             m_allCliampTracks.append(buildTrackItemMap(idxOffset + i, title, artist, album, path, dur, m_cliampPath));
         }
 
         applyCliampFilters();
 
         // Automatically paginate next 200-song batch until all 600 / 1,000+ songs are loaded!
-        if (!arr.isEmpty() && m_allCliampTracks.size() < total) {
-            m_pendingTracksOffset = m_allCliampTracks.size();
+        const int nextOffset = m_pendingTracksOffset + arr.size();
+        if (!arr.isEmpty() && nextOffset < total) {
+            m_pendingTracksOffset = nextOffset;
             m_cliampLoading = true;
             m_cliampLoadingStatus = tr("Loading songs (%1 / %2)...")
                 .arg(m_allCliampTracks.size())
@@ -4314,13 +4909,22 @@ void Backend::handleCliampJobResult(const QJsonObject &jobObj) {
             fullTracks.reserve(arr.size());
             for (int i = 0; i < arr.size(); ++i) {
                 const QJsonObject to = arr.at(i).toObject();
+                const QString path = to.value(QStringLiteral("path")).toString();
+                const QString title = to.value(QStringLiteral("title")).toString();
+                const QString artist = to.value(QStringLiteral("artist")).toString();
+                const int dur = static_cast<int>(std::round(to.value(QStringLiteral("duration_secs")).toDouble(0.0)));
+                const bool unplayableSpotify = path.startsWith(QStringLiteral("spotify:"))
+                    && ((to.contains(QStringLiteral("playable")) && !to.value(QStringLiteral("playable")).toBool(true))
+                        || (title.trimmed().isEmpty() && artist.trimmed().isEmpty() && dur <= 0));
+                if (unplayableSpotify)
+                    continue;
                 fullTracks.append(buildTrackItemMap(
                     i,
-                    to.value(QStringLiteral("title")).toString(),
-                    to.value(QStringLiteral("artist")).toString(),
+                    title,
+                    artist,
                     to.value(QStringLiteral("album")).toString(),
-                    to.value(QStringLiteral("path")).toString(),
-                    static_cast<int>(std::round(to.value(QStringLiteral("duration_secs")).toDouble(0.0))),
+                    path,
+                    dur,
                     m_cliampPath));
             }
             m_allCliampTracks = fullTracks;
@@ -4452,7 +5056,12 @@ bool Backend::cliampPlayPlaylistTrack(int rawIndex,
     emit audioChanged();
 
     // If this provider playlist is already loaded in cliamp's live queue, jump directly via queue.play
-    if (m_loadedCliampPlaylistKey == cacheKey && (m_cliampTrackTotal > safeIdx || m_allCliampTracks.size() > safeIdx)) {
+    const bool liveQueueMatchesSelected =
+        (m_loadedCliampPlaylistKey == cacheKey)
+        && (m_cliampTrackTotal > safeIdx)
+        && (m_cliampPlaylist.isEmpty() || m_cliampPlaylist == m_selectedCliampPlaylist)
+        && (m_allCliampTracks.isEmpty() || m_cliampTrackTotal == m_allCliampTracks.size());
+    if (liveQueueMatchesSelected) {
         QVariantMap qParams;
         qParams[QStringLiteral("index")] = safeIdx;
         const bool ok = sendCliampOperation(QStringLiteral("queue.play"), qParams);
@@ -4811,6 +5420,7 @@ bool Backend::cliampPlayTrack(const QString &pathOrUri, const QString &titleHint
     params[QStringLiteral("path")] = clean;
     const bool ok = sendCliampOperation(QStringLiteral("queue"), params);
     if (ok) {
+        m_loadedCliampPlaylistKey.clear();
         sendCliampOperation(QStringLiteral("play"));
         if (!titleHint.trimmed().isEmpty())
             m_cliampTitle = titleHint.trimmed();
@@ -5113,4 +5723,1398 @@ bool Backend::launchBlanketApp() {
         setErrorMessage(tr("Could not launch /usr/bin/blanket"));
     }
     return ok;
+}
+
+void Backend::setThemePreset(const QString &preset) {
+    const QString normalized = preset.trimmed().toLower();
+    static const QStringList valid{"omarchy", "nila", "diya", "kajal", "hari"};
+    if (!valid.contains(normalized) || m_themePreset == normalized)
+        return;
+    m_themePreset = normalized;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('theme_preset', :val);");
+        q.bindValue(":val", m_themePreset);
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::setAccentFollowsOmarchy(bool follow) {
+    if (m_accentFollowsOmarchy == follow)
+        return;
+    m_accentFollowsOmarchy = follow;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('accent_follows_omarchy', :val);");
+        q.bindValue(":val", m_accentFollowsOmarchy ? "1" : "0");
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::setLoreLevel(const QString &level) {
+    const QString normalized = level.trimmed().toLower();
+    if ((normalized != "full" && normalized != "light") || m_loreLevel == normalized)
+        return;
+    m_loreLevel = normalized;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('lore_level', :val);");
+        q.bindValue(":val", m_loreLevel);
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+QVariantMap Backend::loreData() const {
+    static QVariantMap cached = []() {
+        QFile f(QStringLiteral(":/lore/default.json"));
+        if (!f.open(QIODevice::ReadOnly))
+            return QVariantMap{};
+        return QJsonDocument::fromJson(f.readAll()).object().toVariantMap();
+    }();
+    return cached;
+}
+
+bool Backend::walkthroughCompleted() const {
+    if (!qEnvironmentVariableIsEmpty("LEVELUP_SKIP_WALKTHROUGH"))
+        return true;
+    return m_walkthroughCompleted;
+}
+
+void Backend::setWalkthroughCompleted(bool completed) {
+    if (m_walkthroughCompleted == completed)
+        return;
+    m_walkthroughCompleted = completed;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('walkthrough_completed', :val);");
+        q.bindValue(":val", m_walkthroughCompleted ? "1" : "0");
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::loadChronicleEntries() {
+    m_chronicleEntries.clear();
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    QSqlQuery q(db);
+    if (q.exec("SELECT id, event_type, template_id, line, parva, COALESCE(adhyaya_title, ''), "
+               "COALESCE(guna, ''), created_date FROM chronicle_entries ORDER BY id DESC LIMIT 120")) {
+        while (q.next()) {
+            QVariantMap row;
+            row["id"] = q.value(0).toInt();
+            row["eventType"] = q.value(1).toString();
+            row["templateId"] = q.value(2).toString();
+            row["line"] = q.value(3).toString();
+            row["parva"] = q.value(4).toString();
+            row["adhyayaTitle"] = q.value(5).toString();
+            row["guna"] = q.value(6).toString();
+            row["createdDate"] = q.value(7).toString();
+            m_chronicleEntries.append(row);
+        }
+    }
+}
+
+bool Backend::recordChronicleEvent(const QString &eventType, const QVariantMap &context) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    const QDate today = QDate::currentDate();
+    const QString todayIso = context.value("dateOverride").toString().isEmpty()
+        ? today.toString(Qt::ISODate)
+        : context.value("dateOverride").toString();
+
+    // Quiet cadence: at most one entry per day unless explicitly forced (e.g. Dvara gate or Sandbox activation)
+    const bool forceChronicle = context.value("force", false).toBool();
+    if (!forceChronicle) {
+        QSqlQuery dayQ(db);
+        dayQ.prepare("SELECT 1 FROM chronicle_entries WHERE created_date = ? LIMIT 1");
+        dayQ.addBindValue(todayIso);
+        if (dayQ.exec() && dayQ.next())
+            return false;
+    }
+
+    // Cooldown: never repeat a template within 14 days
+    const QString cutoffIso = QDate::fromString(todayIso, Qt::ISODate).addDays(-14).toString(Qt::ISODate);
+    QSet<QString> recentTemplates;
+    QSqlQuery coolQ(db);
+    coolQ.prepare("SELECT template_id FROM chronicle_entries WHERE created_date >= ?");
+    coolQ.addBindValue(cutoffIso);
+    if (coolQ.exec()) {
+        while (coolQ.next())
+            recentTemplates.insert(coolQ.value(0).toString());
+    }
+
+    static const QJsonArray templates = []() {
+        QFile f(QStringLiteral(":/lore/chronicle_templates.json"));
+        if (!f.open(QIODevice::ReadOnly))
+            return QJsonArray{};
+        return QJsonDocument::fromJson(f.readAll()).array();
+    }();
+
+    QList<QJsonObject> gunaMatches;
+    QList<QJsonObject> anyMatches;
+    for (const QJsonValue &val : templates) {
+        const QJsonObject obj = val.toObject();
+        if (obj.value("event").toString() != eventType)
+            continue;
+        const QString tid = obj.value("id").toString();
+        if (recentTemplates.contains(tid))
+            continue;
+        const QString tg = obj.value("guna").toString("any");
+        if (tg == m_gunaState)
+            gunaMatches.append(obj);
+        else if (tg == "any")
+            anyMatches.append(obj);
+    }
+
+    const QList<QJsonObject> &pool = !gunaMatches.isEmpty() ? gunaMatches : anyMatches;
+    if (pool.isEmpty())
+        return false;
+
+    const int pickIdx = (m_chronicleEntries.size() + today.dayOfYear()) % pool.size();
+    const QJsonObject chosen = pool.at(pickIdx);
+    const QString templateId = chosen.value("id").toString();
+    QString line = chosen.value("text").toString();
+
+    static const QMap<QString, QString> rankNames{
+        {"E", "Jijnasu"}, {"D", "Shishya"}, {"C", "Sadhaka"},
+        {"B", "Nipuna"},  {"A", "Acharya"}, {"S", "Siddha"}
+    };
+    const QString parvaName = rankNames.value(m_rank, m_rank);
+
+    line.replace("{title}", context.value("title", "practice").toString());
+    line.replace("{xp}", QString::number(context.value("xp", 0).toInt()));
+    line.replace("{skill}", context.value("skill", "craft").toString());
+    line.replace("{skill_level}", QString::number(context.value("skill_level", 1).toInt()));
+    line.replace("{skill_ghatis}", QString::number(context.value("skill_ghatis", 1).toInt()));
+    line.replace("{arc}", context.value("arc", "chapter").toString());
+    line.replace("{arc_quests}", QString::number(context.value("arc_quests", 1).toInt()));
+    line.replace("{arc_hours}", context.value("arc_hours", "1").toString());
+    line.replace("{rank}", m_rank);
+    line.replace("{parva}", parvaName);
+    line.replace("{gap_days}", QString::number(context.value("gap_days", 2).toInt()));
+    line.replace("{rhythm}", QString::number(m_rhythmDays));
+    line.replace("{minutes}", QString::number(context.value("minutes", 24).toInt()));
+    line.replace("{ghatis}", QString::number(context.value("ghatis", 1).toInt()));
+
+    QSqlQuery ins(db);
+    ins.prepare("INSERT INTO chronicle_entries (event_type, template_id, line, parva, adhyaya_title, guna, created_date) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)");
+    ins.addBindValue(eventType);
+    ins.addBindValue(templateId);
+    ins.addBindValue(line);
+    ins.addBindValue(QString("Rank %1 · %2").arg(m_rank, parvaName));
+    ins.addBindValue(context.value("arc").toString());
+    ins.addBindValue(m_gunaState);
+    ins.addBindValue(todayIso);
+    if (!ins.exec())
+        return false;
+
+    loadChronicleEntries();
+    emit stateChanged();
+    return true;
+}
+
+void Backend::setReduceMotion(bool reduce) {
+    if (m_reduceMotion == reduce)
+        return;
+    m_reduceMotion = reduce;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('reduce_motion', :val);");
+        q.bindValue(":val", m_reduceMotion ? "1" : "0");
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::setCompletionSoundEnabled(bool enabled) {
+    if (m_completionSoundEnabled == enabled)
+        return;
+    m_completionSoundEnabled = enabled;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('completion_sound', :val);");
+        q.bindValue(":val", m_completionSoundEnabled ? "1" : "0");
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::setNotificationsEnabled(bool enabled) {
+    if (m_notificationsEnabled == enabled)
+        return;
+    m_notificationsEnabled = enabled;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('notifications_enabled', :val);");
+        q.bindValue(":val", m_notificationsEnabled ? "1" : "0");
+        q.exec();
+    }
+    emit themeSettingsChanged();
+}
+
+void Backend::openFullApp() {
+    const QString exe = QCoreApplication::applicationFilePath();
+    if (!exe.isEmpty())
+        QProcess::startDetached(exe, {});
+}
+
+void Backend::sendDesktopNotification(const QString &title, const QString &body, const QString &urgency) const {
+    if (!m_notificationsEnabled)
+        return;
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")
+        || !qEnvironmentVariableIsEmpty("LEVELUP_AUDIO_TEST_MODE")
+        || QCoreApplication::applicationName() == QLatin1String("levelup_tests")) {
+        return;
+    }
+#ifdef Q_OS_LINUX
+    const QString notifySend = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
+    if (!notifySend.isEmpty()) {
+        QStringList args{
+            QStringLiteral("-a"), QStringLiteral("LevelUp"),
+            QStringLiteral("-i"), QStringLiteral("levelup"),
+            QStringLiteral("-u"), urgency,
+            title,
+            body
+        };
+        QProcess::startDetached(notifySend, args);
+    }
+#else
+    Q_UNUSED(title);
+    Q_UNUSED(body);
+    Q_UNUSED(urgency);
+#endif
+}
+
+bool Backend::deleteSkill(int skillId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || skillId <= 0)
+        return false;
+
+    QSqlQuery nameQ(db);
+    nameQ.prepare("SELECT name FROM skills WHERE id = ?");
+    nameQ.addBindValue(skillId);
+    if (!nameQ.exec() || !nameQ.next())
+        return false;
+    const QString skillName = nameQ.value(0).toString();
+
+    db.transaction();
+    QSqlQuery q1(db);
+    q1.prepare("DELETE FROM task_skills WHERE skill_id = ?");
+    q1.addBindValue(skillId);
+    q1.exec();
+
+    QSqlQuery q2(db);
+    q2.prepare("DELETE FROM skill_perks WHERE skill_id = ?");
+    q2.addBindValue(skillId);
+    q2.exec();
+
+    QSqlQuery q3(db);
+    q3.prepare("DELETE FROM skills WHERE id = ?");
+    q3.addBindValue(skillId);
+    const bool ok = q3.exec() && q3.numRowsAffected() > 0;
+    db.commit();
+
+    if (ok) {
+        refresh();
+        setStatusMessage(tr("Deleted skill #%1").arg(skillName));
+    }
+    return ok;
+}
+
+bool Backend::assignSession(int sessionId, int taskId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || sessionId <= 0 || taskId <= 0)
+        return false;
+
+    QSqlQuery sq(db);
+    sq.prepare("SELECT COALESCE(task_id, -1), started_at, COALESCE(ended_at, 0) FROM dhyana_sessions WHERE id = ? AND ended_at IS NOT NULL");
+    sq.addBindValue(sessionId);
+    if (!sq.exec() || !sq.next())
+        return false;
+
+    const int oldTaskId = sq.value(0).toInt();
+    const qint64 startedAt = sq.value(1).toLongLong();
+    const qint64 endedAt = sq.value(2).toLongLong();
+    if (oldTaskId == taskId)
+        return false;
+
+    QSqlQuery tq(db);
+    tq.prepare("SELECT title FROM tasks WHERE id = ?");
+    tq.addBindValue(taskId);
+    if (!tq.exec() || !tq.next())
+        return false;
+    const QString targetTitle = tq.value(0).toString();
+
+    const int activeSecs = computeSessionElapsedSecs(sessionId, startedAt, endedAt);
+    db.transaction();
+    QSqlQuery uq(db);
+    uq.prepare("UPDATE dhyana_sessions SET task_id = ? WHERE id = ?");
+    uq.addBindValue(taskId);
+    uq.addBindValue(sessionId);
+    uq.exec();
+
+    if (oldTaskId > 0) {
+        QSqlQuery subQ(db);
+        subQ.prepare("UPDATE tasks SET tracked_secs = MAX(0, COALESCE(tracked_secs, 0) - ?) WHERE id = ?");
+        subQ.addBindValue(activeSecs);
+        subQ.addBindValue(oldTaskId);
+        subQ.exec();
+    }
+
+    QSqlQuery addQ(db);
+    addQ.prepare("UPDATE tasks SET tracked_secs = COALESCE(tracked_secs, 0) + ? WHERE id = ?");
+    addQ.addBindValue(activeSecs);
+    addQ.addBindValue(taskId);
+    addQ.exec();
+    db.commit();
+
+    refresh();
+    setStatusMessage(tr("Assigned %1 Dhyana session to \"%2\"").arg(formatDurationClock(activeSecs), targetTitle));
+    return true;
+}
+
+bool Backend::logPastSession(int minutes, int taskId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || minutes <= 0)
+        return false;
+
+    const int secs = minutes * 60;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const qint64 startedAt = now - secs;
+
+    QString loggedTitle = tr("Unassigned Dhyana");
+    if (taskId > 0) {
+        QSqlQuery tq(db);
+        tq.prepare("SELECT title FROM tasks WHERE id = ?");
+        tq.addBindValue(taskId);
+        if (!tq.exec() || !tq.next())
+            return false;
+        loggedTitle = tq.value(0).toString();
+    }
+
+    db.transaction();
+    QSqlQuery iq(db);
+    iq.prepare("INSERT INTO dhyana_sessions (task_id, mode, target_secs, origin, started_at, ended_at, is_log) "
+               "VALUES (?, 'timed', ?, ?, ?, ?, 1)");
+    iq.addBindValue(taskId > 0 ? QVariant(taskId) : QVariant(QMetaType(QMetaType::Int)));
+    iq.addBindValue(secs);
+    iq.addBindValue(taskId > 0 ? QStringLiteral("quest") : QStringLiteral("screen"));
+    iq.addBindValue(startedAt);
+    iq.addBindValue(now);
+    if (!iq.exec()) {
+        db.rollback();
+        return false;
+    }
+
+    if (taskId > 0) {
+        QSqlQuery uq(db);
+        uq.prepare("UPDATE tasks SET tracked_secs = COALESCE(tracked_secs, 0) + ? WHERE id = ?");
+        uq.addBindValue(secs);
+        uq.addBindValue(taskId);
+        uq.exec();
+    }
+    db.commit();
+
+    refresh();
+    if (minutes >= 24) {
+        QVariantMap ctx;
+        ctx["title"] = loggedTitle;
+        ctx["minutes"] = minutes;
+        ctx["ghatis"] = std::max(1, minutes / 24);
+        recordChronicleEvent(QStringLiteral("dhyana_ghati"), ctx);
+    }
+    setStatusMessage(tr("Logged %1 on \"%2\"").arg(formatDurationClock(secs), loggedTitle));
+    return true;
+}
+
+void Backend::rebuildGateProgress() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    struct DayAccum {
+        int live = 0;
+        int log = 0;
+    };
+    QMap<QString, DayAccum> byDay;
+    QSqlQuery sq(db);
+    if (sq.exec("SELECT id, date(started_at, 'unixepoch', 'localtime'), started_at, ended_at, COALESCE(is_log, 0) "
+                "FROM dhyana_sessions WHERE ended_at IS NOT NULL")) {
+        while (sq.next()) {
+            const int sid = sq.value(0).toInt();
+            const QString day = sq.value(1).toString();
+            const qint64 startedAt = sq.value(2).toLongLong();
+            const qint64 endedAt = sq.value(3).toLongLong();
+            const bool isLog = sq.value(4).toInt() != 0;
+            const int elapsed = computeSessionElapsedSecs(sid, startedAt, endedAt);
+            if (elapsed <= 0 || day.isEmpty())
+                continue;
+            if (isLog)
+                byDay[day].log += elapsed;
+            else
+                byDay[day].live += elapsed;
+        }
+    }
+
+    static constexpr int kMaxGateSecsPerDay = 3 * 3600; // 3 hours/day cap
+    int totalLive = 0;
+    int totalLog = 0;
+
+    db.transaction();
+    QSqlQuery delQ(db);
+    delQ.exec("DELETE FROM gate_progress");
+
+    QSqlQuery insQ(db);
+    insQ.prepare("INSERT INTO gate_progress (day, live_secs, log_secs) VALUES (?, ?, ?)");
+    for (auto it = byDay.cbegin(); it != byDay.cend(); ++it) {
+        const int dayLiveCapped = std::min(it.value().live, kMaxGateSecsPerDay);
+        const int roomLeft = std::max(0, kMaxGateSecsPerDay - dayLiveCapped);
+        const int dayLogCapped = std::min(it.value().log, roomLeft);
+        insQ.addBindValue(it.key());
+        insQ.addBindValue(dayLiveCapped);
+        insQ.addBindValue(dayLogCapped);
+        insQ.exec();
+        totalLive += dayLiveCapped;
+        totalLog += dayLogCapped;
+    }
+    db.commit();
+
+    m_gateLiveSecs = totalLive;
+    m_gateLogSecs = totalLog;
+}
+
+int Backend::countedGateSecsForRequired(int requiredSecs) const {
+    const int maxLogSecs = requiredSecs / 4; // offline Log time counts for at most 25% of required hours
+    return m_gateLiveSecs + std::min(m_gateLogSecs, maxLogSecs);
+}
+
+void Backend::loadUnlocks() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    QStringList keys;
+    QSqlQuery uq(db);
+    if (uq.exec("SELECT key FROM unlocks ORDER BY key ASC")) {
+        while (uq.next()) {
+            keys.append(uq.value(0).toString());
+        }
+    }
+    m_unlockedKeys = keys;
+}
+
+bool Backend::hasUnlock(const QString &key) const {
+    if (key.isEmpty() || key == QLatin1String("pigment.nila") || key == QLatin1String("pigment.omarchy"))
+        return true;
+    if (m_unlockedKeys.contains(key))
+        return true;
+    if (m_sandboxMode && !key.startsWith(QLatin1String("record.")) && key != QLatin1String("pustaka"))
+        return true;
+    return false;
+}
+
+void Backend::unlockGateRewards(const QString &toRank) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    static const QMap<QString, QStringList> kGateUnlocks{
+        {"D", {"drishti.2", "shakha.3", "pigment.kajal", "record.gate"}},
+        {"C", {"dinacharya.3", "drishti.4", "samiksha.deep", "pigment.hari", "record.kala"}},
+        {"B", {"counsel.weekly", "drishti.6", "shakha.8", "dinacharya.8", "pigment.diya", "record.adhyaya"}},
+        {"A", {"teach.export", "surface.editor", "record.year"}},
+        {"S", {"drishti.12", "mouna", "pustaka"}},
+    };
+    const QStringList keys = kGateUnlocks.value(toRank);
+    if (keys.isEmpty())
+        return;
+
+    QSqlQuery iq(db);
+    iq.prepare("INSERT OR IGNORE INTO unlocks (key, source) VALUES (?, 'gate')");
+    for (const QString &k : keys) {
+        iq.addBindValue(k);
+        iq.exec();
+    }
+    loadUnlocks();
+}
+
+void Backend::setSandboxMode(bool enabled) {
+    if (m_sandboxMode == enabled)
+        return;
+    m_sandboxMode = enabled;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('sandbox_mode', :val);");
+        q.bindValue(":val", m_sandboxMode ? QStringLiteral("1") : QStringLiteral("0"));
+        q.exec();
+    }
+    if (m_sandboxMode) {
+        recordChronicleEvent(QStringLiteral("sandbox_enabled"), {{"force", true}});
+    }
+    emit stateChanged();
+}
+
+// ==================== Stage 2: Drishti, Shakha, Dinacharya ====================
+
+int Backend::drishtiSlotLimit() const {
+    if (hasUnlock(QStringLiteral("drishti.12"))) return 12;
+    if (hasUnlock(QStringLiteral("drishti.6"))) return 6;
+    if (hasUnlock(QStringLiteral("drishti.4"))) return 4;
+    if (hasUnlock(QStringLiteral("drishti.2"))) return 2;
+    return 0;
+}
+
+int Backend::shakhaSlotLimit() const {
+    if (hasUnlock(QStringLiteral("shakha.8"))) return 8;
+    if (hasUnlock(QStringLiteral("shakha.3"))) return 3;
+    return 0;
+}
+
+int Backend::dinacharyaSlotLimit() const {
+    if (hasUnlock(QStringLiteral("dinacharya.8"))) return 8;
+    if (hasUnlock(QStringLiteral("dinacharya.3"))) return 3;
+    return 0;
+}
+
+void Backend::setActiveViewQuery(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (m_activeViewQuery == trimmed)
+        return;
+    m_activeViewQuery = trimmed;
+    if (m_activeViewQuery.isEmpty())
+        m_activeViewName.clear();
+    emit stateChanged();
+}
+
+void Backend::setActiveViewName(const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (m_activeViewName == trimmed)
+        return;
+    m_activeViewName = trimmed;
+    emit stateChanged();
+}
+
+bool Backend::addView(const QString &name, const QString &query) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    const QString cleanName = name.trimmed();
+    const QString cleanQuery = query.trimmed();
+    if (!db.isOpen() || cleanName.isEmpty() || cleanQuery.isEmpty())
+        return false;
+
+    const int limit = drishtiSlotLimit();
+    if (m_views.size() >= limit) {
+        setErrorMessage(limit == 0
+            ? tr("Drishti unlocks at Rank D (or open gates in Sandbox)")
+            : tr("Drishti slot limit reached (%1/%2)").arg(m_views.size()).arg(limit));
+        return false;
+    }
+
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO views (name, query) VALUES (?, ?)");
+    q.addBindValue(cleanName);
+    q.addBindValue(cleanQuery);
+    if (!q.exec()) {
+        setErrorMessage(tr("Could not save Drishti: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    refresh();
+    setStatusMessage(tr("Saved Drishti \"%1\"").arg(cleanName));
+    return true;
+}
+
+bool Backend::deleteView(int viewId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || viewId <= 0)
+        return false;
+
+    QString removedQuery;
+    for (const QVariant &v : m_views) {
+        const QVariantMap vm = v.toMap();
+        if (vm.value("id").toInt() == viewId) {
+            removedQuery = vm.value("query").toString();
+            break;
+        }
+    }
+
+    QSqlQuery q(db);
+    q.prepare("DELETE FROM views WHERE id = ?");
+    q.addBindValue(viewId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    if (!removedQuery.isEmpty() && m_activeViewQuery == removedQuery) {
+        m_activeViewQuery.clear();
+        m_activeViewName.clear();
+    }
+    refresh();
+    return true;
+}
+
+void Backend::applyView(int viewId) {
+    for (const QVariant &v : m_views) {
+        const QVariantMap vm = v.toMap();
+        if (vm.value("id").toInt() == viewId) {
+            m_activeViewName = vm.value("name").toString();
+            m_activeViewQuery = vm.value("query").toString();
+            emit stateChanged();
+            setStatusMessage(tr("Drishti: %1").arg(m_activeViewName));
+            return;
+        }
+    }
+}
+
+void Backend::clearActiveView() {
+    if (m_activeViewQuery.isEmpty() && m_activeViewName.isEmpty())
+        return;
+    m_activeViewQuery.clear();
+    m_activeViewName.clear();
+    emit stateChanged();
+}
+
+bool Backend::taskMatchesViewQuery(const QVariantMap &task, const QString &query) const {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty())
+        return true;
+
+    const QString titleLower = task.value("title").toString().toLower();
+    const QString catLower = task.value("categoryName").toString().toLower();
+    const QString shakhaLower = task.value("shakhaName").toString().toLower();
+    const QString diffLower = task.value("difficulty").toString().toLower();
+    const QString skillsLower = task.value("skills").toString().toLower();
+    const QString arcLower = task.value("questTitle").toString().toLower();
+    const QString deadlineIso = task.value("deadline").toString().left(10);
+    const QDate today = QDate::currentDate();
+
+    const QStringList tokens = trimmed.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    for (const QString &tok : tokens) {
+        const QString t = tok.toLower();
+        if (t.startsWith('@') && t.size() > 1) {
+            const QString tag = t.mid(1);
+            QString mappedCat;
+            if (tag == "academics" || tag == "academic" || tag == "hetu") mappedCat = QStringLiteral("academics");
+            else if (tag == "work" || tag == "shilpa") mappedCat = QStringLiteral("work");
+            else if (tag == "health" || tag == "chikitsa") mappedCat = QStringLiteral("health");
+            else if (tag == "personal" || tag == "vyavahara") mappedCat = QStringLiteral("personal");
+            else if (tag == "self-growth" || tag == "selfgrowth" || tag == "growth" || tag == "adhyatma") mappedCat = QStringLiteral("self-growth");
+
+            if (!mappedCat.isEmpty()) {
+                if (catLower != mappedCat) return false;
+            } else {
+                if (shakhaLower != tag && catLower != tag) return false;
+            }
+        } else if (t.startsWith('#') && t.size() > 1) {
+            if (!skillsLower.contains(t)) return false;
+        } else if (t.startsWith('!') && t.size() > 1) {
+            QString d = t.mid(1);
+            if (d == "medium") d = QStringLiteral("med");
+            if (diffLower != d) return false;
+        } else if (t.startsWith('^') && t.size() > 1) {
+            const QString when = t.mid(1);
+            if (deadlineIso.isEmpty()) return false;
+            const QDate due = QDate::fromString(deadlineIso, Qt::ISODate);
+            if (!due.isValid()) return false;
+            if (when == "today" && due != today) return false;
+            if (when == "tomorrow" && due != today.addDays(1)) return false;
+            if (when == "week" && (due < today || due > today.addDays(7))) return false;
+            if (when == "overdue" && due >= today) return false;
+        } else if (t.startsWith('&') && t.size() > 1) {
+            const QString arcToken = t.mid(1).replace('-', ' ').replace('_', ' ');
+            if (!arcLower.contains(arcToken)) return false;
+        } else {
+            if (!titleLower.contains(t) && !catLower.contains(t) && !shakhaLower.contains(t) && !skillsLower.contains(t))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool Backend::addShakha(const QString &name, int categoryId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QString clean = name.trimmed().toLower();
+    if (clean.startsWith('@'))
+        clean = clean.mid(1);
+    clean.replace(' ', '-');
+    if (!db.isOpen() || clean.isEmpty() || categoryId < 1 || categoryId > 5)
+        return false;
+
+    const int limit = shakhaSlotLimit();
+    if (m_shakhas.size() >= limit) {
+        setErrorMessage(limit == 0
+            ? tr("Shakhas unlock at Rank D (or open gates in Sandbox)")
+            : tr("Shakha slot limit reached (%1/%2)").arg(m_shakhas.size()).arg(limit));
+        return false;
+    }
+
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO shakhas (name, category_id) VALUES (?, ?)");
+    q.addBindValue(clean);
+    q.addBindValue(categoryId);
+    if (!q.exec()) {
+        setErrorMessage(tr("Could not create Shakha: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    refresh();
+    setStatusMessage(tr("Added Shakha @%1").arg(clean));
+    return true;
+}
+
+bool Backend::reparentShakha(int shakhaId, int newCategoryId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || shakhaId <= 0 || newCategoryId < 1 || newCategoryId > 5)
+        return false;
+
+    // Deliberately does NOT rewrite tasks or xp_events history.
+    QSqlQuery q(db);
+    q.prepare("UPDATE shakhas SET category_id = ? WHERE id = ?");
+    q.addBindValue(newCategoryId);
+    q.addBindValue(shakhaId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    refresh();
+    return true;
+}
+
+bool Backend::deleteShakha(int shakhaId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || shakhaId <= 0)
+        return false;
+
+    QSqlQuery q(db);
+    q.prepare("DELETE FROM shakhas WHERE id = ?");
+    q.addBindValue(shakhaId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    refresh();
+    return true;
+}
+
+bool Backend::addRoutine(const QString &title, const QString &scheduleType, int categoryId, int shakhaId, const QString &difficulty, int estimatedMinutes) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    const QString cleanTitle = title.trimmed();
+    const QString cleanSched = (scheduleType == QLatin1String("weekdays")) ? QStringLiteral("weekdays") : QStringLiteral("daily");
+    const QString cleanDiff = (difficulty == "easy" || difficulty == "hard" || difficulty == "epic") ? difficulty.toLower() : QStringLiteral("med");
+    if (!db.isOpen() || cleanTitle.isEmpty() || categoryId < 1 || categoryId > 5)
+        return false;
+
+    const int limit = dinacharyaSlotLimit();
+    if (m_routines.size() >= limit) {
+        setErrorMessage(limit == 0
+            ? tr("Dinacharya unlocks at Rank C (or open gates in Sandbox)")
+            : tr("Dinacharya slot limit reached (%1/%2)").arg(m_routines.size()).arg(limit));
+        return false;
+    }
+
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO routines (title, schedule_type, category_id, shakha_id, difficulty, estimated_minutes) "
+              "VALUES (?, ?, ?, ?, ?, ?)");
+    q.addBindValue(cleanTitle);
+    q.addBindValue(cleanSched);
+    q.addBindValue(categoryId);
+    q.addBindValue(shakhaId > 0 ? QVariant(shakhaId) : QVariant(QMetaType(QMetaType::Int)));
+    q.addBindValue(cleanDiff);
+    q.addBindValue(std::max(5, estimatedMinutes));
+    if (!q.exec()) {
+        setErrorMessage(tr("Could not create Dinacharya: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    refresh();
+    setStatusMessage(tr("Added Dinacharya \"%1\"").arg(cleanTitle));
+    return true;
+}
+
+bool Backend::deleteRoutine(int routineId) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || routineId <= 0)
+        return false;
+
+    QSqlQuery q(db);
+    q.prepare("DELETE FROM routines WHERE id = ?");
+    q.addBindValue(routineId);
+    if (!q.exec() || q.numRowsAffected() == 0)
+        return false;
+
+    refresh();
+    return true;
+}
+
+bool Backend::syncRoutinesForDay(const QDate &day) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || !day.isValid())
+        return false;
+
+    const QString dayIso = day.toString(Qt::ISODate);
+    const bool isWeekday = (day.dayOfWeek() >= 1 && day.dayOfWeek() <= 5);
+
+    // Quietly lapse any uncompleted routine tasks from earlier days (no failure state, no penalty)
+    QSqlQuery lapseQ(db);
+    lapseQ.prepare("DELETE FROM tasks WHERE routine_id IS NOT NULL AND status = 'active' "
+                   "AND COALESCE(routine_day, '') != '' AND routine_day != ?");
+    lapseQ.addBindValue(dayIso);
+    lapseQ.exec();
+
+    // Spawn today's routine tasks if not yet spawned for `dayIso`
+    QSqlQuery rq(db);
+    if (!rq.exec("SELECT id, title, schedule_type, category_id, COALESCE(shakha_id, -1), difficulty, estimated_minutes, COALESCE(last_spawned_day, '') "
+                 "FROM routines WHERE active = 1")) {
+        return false;
+    }
+
+    while (rq.next()) {
+        const int rid = rq.value(0).toInt();
+        const QString title = rq.value(1).toString();
+        const QString sched = rq.value(2).toString();
+        const int catId = rq.value(3).toInt();
+        const int shakhaId = rq.value(4).toInt();
+        const QString diff = rq.value(5).toString();
+        const int estMins = rq.value(6).toInt();
+        const QString lastSpawned = rq.value(7).toString();
+
+        if (lastSpawned == dayIso)
+            continue;
+        if (sched == QLatin1String("weekdays") && !isWeekday)
+            continue;
+
+        int priority = 2;
+        if (diff == "epic") priority = 4;
+        else if (diff == "hard") priority = 3;
+        else if (diff == "easy") priority = 1;
+
+        QSqlQuery ins(db);
+        ins.prepare("INSERT INTO tasks (title, category_id, difficulty, estimated_minutes, priority, deadline, source, shakha_id, routine_id, routine_day) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'user', ?, ?, ?)");
+        ins.addBindValue(title);
+        ins.addBindValue(catId);
+        ins.addBindValue(diff);
+        ins.addBindValue(estMins);
+        ins.addBindValue(priority);
+        ins.addBindValue(dayIso);
+        ins.addBindValue(shakhaId > 0 ? QVariant(shakhaId) : QVariant(QMetaType(QMetaType::Int)));
+        ins.addBindValue(rid);
+        ins.addBindValue(dayIso);
+        if (ins.exec()) {
+            QSqlQuery upd(db);
+            upd.prepare("UPDATE routines SET last_spawned_day = ? WHERE id = ?");
+            upd.addBindValue(dayIso);
+            upd.addBindValue(rid);
+            upd.exec();
+        }
+    }
+    return true;
+}
+
+// ==================== Stage 3: Mouna, Discoveries, Mudras, Pustaka, Teach ====================
+
+static QString toRomanNumeral(int n) {
+    static const QList<QPair<int, const char *>> kRomans{
+        {1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"},
+        {100, "C"},  {90, "XC"},  {50, "L"},  {40, "XL"},
+        {10, "X"},   {9, "IX"},   {5, "V"},   {4, "IV"}, {1, "I"}
+    };
+    QString out;
+    int v = std::max(1, n);
+    for (const auto &p : kRomans) {
+        while (v >= p.first) {
+            out += QLatin1String(p.second);
+            v -= p.first;
+        }
+    }
+    return out;
+}
+
+void Backend::setMounaEnabled(bool enabled) {
+    if (enabled && !hasUnlock(QStringLiteral("mouna"))) {
+        setErrorMessage(tr("Mouna unlocks at Rank S (or open gates in Sandbox)"));
+        return;
+    }
+    if (m_mounaEnabled == enabled)
+        return;
+    m_mounaEnabled = enabled;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (db.isOpen()) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES('mouna_enabled', :val);");
+        q.bindValue(":val", m_mounaEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+        q.exec();
+    }
+    if (m_mounaEnabled)
+        m_directorOffers.clear();
+    emit stateChanged();
+}
+
+bool Backend::pustakaUnlocked() const {
+    // Pustaka is strictly gated behind Rank S (never opened by Sandbox)
+    return hasUnlock(QStringLiteral("pustaka"));
+}
+
+bool Backend::evaluateDiscoveries(bool force) {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+
+    auto reloadDiscoveries = [&]() {
+        m_discoveries.clear();
+        m_latestDiscovery.clear();
+        QSqlQuery dq(db);
+        if (dq.exec("SELECT id, kind, text, session_count, created_date FROM discoveries ORDER BY id DESC LIMIT 20")) {
+            while (dq.next()) {
+                QVariantMap dm;
+                dm["id"] = dq.value(0).toInt();
+                dm["kind"] = dq.value(1).toString();
+                dm["text"] = dq.value(2).toString();
+                dm["sessionCount"] = dq.value(3).toInt();
+                dm["createdDate"] = dq.value(4).toString();
+                m_discoveries.append(dm);
+            }
+        }
+        if (!m_discoveries.isEmpty())
+            m_latestDiscovery = m_discoveries.first().toMap();
+    };
+
+    reloadDiscoveries();
+    if (m_mounaEnabled)
+        return false;
+
+    // Require at least 10 completed Dhyana sessions
+    int sessionCount = 0;
+    {
+        QSqlQuery cq(db);
+        if (cq.exec("SELECT COUNT(*) FROM dhyana_sessions WHERE ended_at IS NOT NULL") && cq.next())
+            sessionCount = cq.value(0).toInt();
+    }
+    if (sessionCount < 10)
+        return false;
+
+    const QDate today = QDate::currentDate();
+    if (!force && !m_latestDiscovery.isEmpty()) {
+        const QDate lastDate = QDate::fromString(m_latestDiscovery.value("createdDate").toString(), Qt::ISODate);
+        if (lastDate.isValid() && lastDate.daysTo(today) < 7)
+            return false;
+    }
+
+    // Kinds unlocked by rank
+    QStringList allowedKinds{"busiest_weekday", "longest_session"};
+    if (m_rank == "D" || m_rank == "C" || m_rank == "B" || m_rank == "A" || m_rank == "S")
+        allowedKinds << "time_by_school";
+    if (m_rank == "C" || m_rank == "B" || m_rank == "A" || m_rank == "S")
+        allowedKinds << "time_of_day";
+    if (m_rank == "B" || m_rank == "A" || m_rank == "S")
+        allowedKinds << "estimate_drift";
+    if (m_rank == "A" || m_rank == "S")
+        allowedKinds << "laya_vs_output";
+
+    const QString chosenKind = allowedKinds.at(m_discoveries.size() % allowedKinds.size());
+    QString insightText;
+
+    if (chosenKind == "busiest_weekday") {
+        QMap<int, int> secsByDow;
+        QSqlQuery sq(db);
+        if (sq.exec("SELECT id, started_at, ended_at FROM dhyana_sessions WHERE ended_at IS NOT NULL")) {
+            while (sq.next()) {
+                const int el = computeSessionElapsedSecs(sq.value(0).toInt(), sq.value(1).toLongLong(), sq.value(2).toLongLong());
+                const int dow = QDateTime::fromSecsSinceEpoch(sq.value(1).toLongLong()).date().dayOfWeek();
+                secsByDow[dow] += el;
+            }
+        }
+        int bestDow = 1, bestSecs = -1;
+        for (auto it = secsByDow.cbegin(); it != secsByDow.cend(); ++it) {
+            if (it.value() > bestSecs) { bestSecs = it.value(); bestDow = it.key(); }
+        }
+        static const QStringList kDays{"", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+        insightText = tr("Based on %1 sessions: your busiest day is %2 (%3h total).")
+            .arg(sessionCount).arg(kDays.value(bestDow, "Monday")).arg(bestSecs / 3600.0, 0, 'f', 1);
+    } else if (chosenKind == "longest_session") {
+        int maxSecs = 0;
+        QSqlQuery sq(db);
+        if (sq.exec("SELECT id, started_at, ended_at FROM dhyana_sessions WHERE ended_at IS NOT NULL")) {
+            while (sq.next()) {
+                maxSecs = std::max(maxSecs, computeSessionElapsedSecs(sq.value(0).toInt(), sq.value(1).toLongLong(), sq.value(2).toLongLong()));
+            }
+        }
+        insightText = tr("Based on %1 sessions: your longest unbroken session reached %2 minutes.")
+            .arg(sessionCount).arg(std::max(1, maxSecs / 60));
+    } else if (chosenKind == "time_by_school") {
+        QSqlQuery sq(db);
+        QString topSchool = QStringLiteral("Work");
+        int topSecs = 0;
+        if (sq.exec("SELECT c.name, SUM(COALESCE(t.effective_secs, t.tracked_secs, 0)) AS s "
+                    "FROM tasks t JOIN categories c ON t.category_id = c.id "
+                    "GROUP BY c.id ORDER BY s DESC LIMIT 1") && sq.next()) {
+            topSchool = sq.value(0).toString();
+            topSecs = sq.value(1).toInt();
+        }
+        insightText = tr("Based on %1 sessions: %2 holds your deepest time share (%3h).")
+            .arg(sessionCount).arg(topSchool).arg(topSecs / 3600.0, 0, 'f', 1);
+    } else if (chosenKind == "time_of_day") {
+        int morning = 0, afternoon = 0, evening = 0;
+        QSqlQuery sq(db);
+        if (sq.exec("SELECT started_at FROM dhyana_sessions WHERE ended_at IS NOT NULL")) {
+            while (sq.next()) {
+                const int h = QDateTime::fromSecsSinceEpoch(sq.value(0).toLongLong()).time().hour();
+                if (h < 12) morning++;
+                else if (h < 18) afternoon++;
+                else evening++;
+            }
+        }
+        const QString peak = (morning >= afternoon && morning >= evening) ? tr("morning")
+            : ((afternoon >= evening) ? tr("afternoon") : tr("evening"));
+        insightText = tr("Based on %1 sessions: most of your Dhyana begins in the %2.").arg(sessionCount).arg(peak);
+    } else if (chosenKind == "estimate_drift") {
+        insightText = tr("Based on %1 sessions: calibration sits at %2% accuracy across timed estimates.")
+            .arg(sessionCount).arg(m_calibrationAccuracyPct);
+    } else {
+        insightText = tr("Based on %1 sessions: your 7-beat Laya stands at %2/7 active or kept days.")
+            .arg(sessionCount).arg(m_rhythmDays);
+    }
+
+    QSqlQuery ins(db);
+    ins.prepare("INSERT INTO discoveries (kind, text, session_count, created_date) VALUES (?, ?, ?, ?)");
+    ins.addBindValue(chosenKind);
+    ins.addBindValue(insightText);
+    ins.addBindValue(sessionCount);
+    ins.addBindValue(today.toString(Qt::ISODate));
+    if (!ins.exec())
+        return false;
+
+    recordChronicleEvent(QStringLiteral("discovery_insight"), {{"title", insightText}, {"force", true}});
+    reloadDiscoveries();
+    return true;
+}
+
+void Backend::evaluateMudras() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    struct MudraDef {
+        const char *id;
+        const char *title;
+        const char *desc;
+        bool hidden;
+    };
+    static const MudraDef kMudras[] = {
+        {"first_khali",          "First Khali Kept",       "Marked your first intentional rest beat in the 7-beat Laya.", false},
+        {"first_adhyaya_closed", "First Adhyaya Closed",   "Brought an entire Adhyaya chapter to completion.", false},
+        {"first_shakha_karya",   "New Branch Struck",      "Completed a Karya inside a custom @shakha branch.", false},
+        {"dinacharya_week",      "Steady Dinacharya",      "Kept recurring Dinacharya practice across 7 completions.", false},
+        {"first_drishti",        "First Drishti Saved",    "Saved your first Drishti parser view.", false},
+        {"first_ghati",          "One Ghati Held",         "Completed a 24-minute unbroken Dhyana session.", false},
+        {"first_muhurta",        "One Muhurta Held",       "Completed a 48-minute unbroken Dhyana session.", false},
+        {"first_kala_l5",        "Kala Awakened (Lv.5)",   "Raised a practiced Kala skill to Level 5.", false},
+        {"first_kala_l10",       "Kala Mastery (Lv.10)",   "Raised a practiced Kala skill to Level 10.", false},
+        {"five_schools_touched", "Fivefold Vidyapith",     "Completed at least one Karya in all five schools.", false},
+        {"clean_estimate",       "True Measure",           "Completed a timed Karya within ±10% of its estimate.", false},
+        {"full_laya_cycle",      "Complete Tala",          "Held a full 7/7 Laya week.", false},
+        {"first_samiksha",       "First Samiksha",         "Recorded your first weekly Samiksha reflection.", false},
+        {"gate_shishya",         "Seal of Shishya",        "Crossed Dvara D into Shishya.", true},
+        {"gate_sadhaka",         "Seal of Sadhaka",        "Crossed Dvara C into Sadhaka.", true},
+        {"gate_nipuna",          "Seal of Nipuna",         "Crossed Dvara B into Nipuna.", true},
+        {"gate_acharya",         "Seal of Acharya",        "Crossed Dvara A into Acharya.", true},
+        {"gate_siddha",          "Seal of Siddha",         "Crossed Dvara S into Siddha.", true},
+        {"all_sattva_week",      "Sattva Clarity",         "Achieved Sattva balance with active clarity bonus.", true},
+        {"teach_shared",         "Acharya's Scroll",       "Exported an Adhyaya template via Teach.", true},
+    };
+
+    for (const MudraDef &m : kMudras) {
+        QSqlQuery iq(db);
+        iq.prepare("INSERT OR IGNORE INTO mudras (id, title, description, hidden) VALUES (?, ?, ?, ?)");
+        iq.addBindValue(QLatin1String(m.id));
+        iq.addBindValue(QLatin1String(m.title));
+        iq.addBindValue(QLatin1String(m.desc));
+        iq.addBindValue(m.hidden ? 1 : 0);
+        iq.exec();
+    }
+
+    auto grant = [&](const QString &id) {
+        QSqlQuery uq(db);
+        uq.prepare("UPDATE mudras SET earned_at = CURRENT_TIMESTAMP WHERE id = ? AND earned_at IS NULL");
+        uq.addBindValue(id);
+        uq.exec();
+    };
+
+    QSqlQuery q(db);
+    if (q.exec("SELECT 1 FROM day_state WHERE kind = 'rest' LIMIT 1") && q.next()) grant("first_khali");
+    if (q.exec("SELECT 1 FROM quests WHERE status = 'completed' LIMIT 1") && q.next()) grant("first_adhyaya_closed");
+    if (q.exec("SELECT 1 FROM tasks WHERE status = 'completed' AND shakha_id IS NOT NULL LIMIT 1") && q.next()) grant("first_shakha_karya");
+    if (q.exec("SELECT COUNT(*) FROM tasks WHERE status = 'completed' AND routine_id IS NOT NULL") && q.next() && q.value(0).toInt() >= 7) grant("dinacharya_week");
+    if (q.exec("SELECT 1 FROM views LIMIT 1") && q.next()) grant("first_drishti");
+    if (q.exec("SELECT 1 FROM dhyana_sessions WHERE ended_at IS NOT NULL AND (ended_at - started_at) >= 1440 LIMIT 1") && q.next()) grant("first_ghati");
+    if (q.exec("SELECT 1 FROM dhyana_sessions WHERE ended_at IS NOT NULL AND (ended_at - started_at) >= 2880 LIMIT 1") && q.next()) grant("first_muhurta");
+    if (q.exec("SELECT 1 FROM skills WHERE level >= 5 LIMIT 1") && q.next()) grant("first_kala_l5");
+    if (q.exec("SELECT 1 FROM skills WHERE level >= 10 LIMIT 1") && q.next()) grant("first_kala_l10");
+    if (q.exec("SELECT COUNT(DISTINCT category_id) FROM tasks WHERE status = 'completed'") && q.next() && q.value(0).toInt() >= 5) grant("five_schools_touched");
+    if (q.exec("SELECT 1 FROM tasks WHERE status = 'completed' AND estimated_minutes > 0 AND effective_secs > 0 "
+               "AND ABS((effective_secs / 60.0) - estimated_minutes) <= (estimated_minutes * 0.10) LIMIT 1") && q.next()) grant("clean_estimate");
+    if (m_rhythmDays >= 7) grant("full_laya_cycle");
+    if (q.exec("SELECT 1 FROM reviews WHERE TRIM(COALESCE(reflection, '')) != '' LIMIT 1") && q.next()) grant("first_samiksha");
+    if (m_rank == "D" || m_rank == "C" || m_rank == "B" || m_rank == "A" || m_rank == "S") grant("gate_shishya");
+    if (m_rank == "C" || m_rank == "B" || m_rank == "A" || m_rank == "S") grant("gate_sadhaka");
+    if (m_rank == "B" || m_rank == "A" || m_rank == "S") grant("gate_nipuna");
+    if (m_rank == "A" || m_rank == "S") grant("gate_acharya");
+    if (m_rank == "S") grant("gate_siddha");
+    if (m_sattvaBonusActive) grant("all_sattva_week");
+
+    m_mudras.clear();
+    m_earnedMudraCount = 0;
+    if (q.exec("SELECT id, title, description, hidden, COALESCE(earned_at, '') FROM mudras ORDER BY rowid ASC")) {
+        while (q.next()) {
+            const bool hidden = q.value(3).toInt() != 0;
+            const QString earnedAt = q.value(4).toString();
+            const bool earned = !earnedAt.isEmpty();
+            if (earned) m_earnedMudraCount++;
+            QVariantMap mm;
+            mm["id"] = q.value(0).toString();
+            mm["title"] = (hidden && !earned) ? tr("Hidden Mudra") : q.value(1).toString();
+            mm["description"] = (hidden && !earned) ? tr("Unrevealed until earned through practice.") : q.value(2).toString();
+            mm["hidden"] = hidden;
+            mm["earned"] = earned;
+            mm["earnedAt"] = earnedAt;
+            m_mudras.append(mm);
+        }
+    }
+}
+
+void Backend::syncPustakas() {
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+
+    m_pustakas.clear();
+    if (!pustakaUnlocked())
+        return;
+
+    // Total counted effective hours (S opens at 500h; each additional 100h seals current and opens next)
+    const int countedSecs = countedGateSecsForRequired(500 * 3600);
+    const double totalHours = countedSecs / 3600.0;
+    const int extraHundreds = std::max(0, static_cast<int>(std::floor((totalHours - 500.0) / 100.0)));
+    const int targetVolume = 1 + extraHundreds;
+
+    int existingCount = 0;
+    {
+        QSqlQuery cq(db);
+        if (cq.exec("SELECT COUNT(*) FROM pustakas") && cq.next())
+            existingCount = cq.value(0).toInt();
+    }
+
+    for (int vol = 1; vol <= targetVolume; ++vol) {
+        QSqlQuery chk(db);
+        chk.prepare("SELECT sealed_at FROM pustakas WHERE volume = ?");
+        chk.addBindValue(vol);
+        const bool exists = chk.exec() && chk.next();
+        const QString title = QString("Pustaka %1").arg(toRomanNumeral(vol));
+
+        if (!exists) {
+            QSqlQuery ins(db);
+            ins.prepare("INSERT INTO pustakas (volume, title, total_hours) VALUES (?, ?, ?)");
+            ins.addBindValue(vol);
+            ins.addBindValue(title);
+            ins.addBindValue(totalHours);
+            ins.exec();
+            if (vol == 1 && existingCount == 0) {
+                emit pustakaSceneTriggered(1);
+            }
+        }
+        if (vol < targetVolume) {
+            QSqlQuery sealQ(db);
+            sealQ.prepare("UPDATE pustakas SET sealed_at = CURRENT_TIMESTAMP, total_hours = ? WHERE volume = ? AND sealed_at IS NULL");
+            sealQ.addBindValue(500.0 + vol * 100.0);
+            sealQ.addBindValue(vol);
+            if (sealQ.exec() && sealQ.numRowsAffected() > 0) {
+                recordChronicleEvent(QStringLiteral("pustaka_sealed"), {
+                    {"title", title},
+                    {"arc_hours", QString::number(500 + vol * 100)},
+                    {"force", true}
+                });
+            }
+        }
+    }
+
+    QSqlQuery pq(db);
+    if (pq.exec("SELECT volume, title, COALESCE(opened_at, ''), COALESCE(sealed_at, ''), total_hours FROM pustakas ORDER BY volume ASC")) {
+        while (pq.next()) {
+            QVariantMap pm;
+            pm["volume"] = pq.value(0).toInt();
+            pm["title"] = pq.value(1).toString();
+            pm["openedAt"] = pq.value(2).toString();
+            pm["sealedAt"] = pq.value(3).toString();
+            pm["sealed"] = !pq.value(3).toString().isEmpty();
+            pm["totalHours"] = pq.value(4).toDouble();
+            m_pustakas.append(pm);
+        }
+    }
+}
+
+QString Backend::exportPustakaMarkdown(int volume, const QString &targetPath) {
+    if (!pustakaUnlocked()) {
+        setErrorMessage(tr("Pustaka is sealed until Rank S"));
+        return QString();
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return QString();
+
+    const QString volTitle = QString("Pustaka %1").arg(toRomanNumeral(volume));
+    QString outPath = targetPath.trimmed();
+    if (outPath.isEmpty()) {
+        const QString docsDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        const QString baseDir = docsDir.isEmpty() ? QDir::homePath() : docsDir;
+        QDir().mkpath(baseDir + "/LevelUp");
+        outPath = baseDir + QString("/LevelUp/pustaka_%1.md").arg(volume);
+    }
+
+    QStringList md;
+    md << QString("# %1").arg(volTitle);
+    md << QString("*Active pigment: %1 · All durations represent self-reported effective time.*").arg(m_themePreset);
+    md << "";
+    md << "## Gate Records";
+    for (const QVariant &tv : m_rankTrials) {
+        const QVariantMap tm = tv.toMap();
+        if (tm.value("status").toString() == "passed") {
+            md << QString("- **%1 → %2 (%3)**: %4h self-reported effective time")
+                  .arg(tm.value("fromRank").toString(), tm.value("toRank").toString(),
+                       tm.value("title").toString())
+                  .arg(tm.value("countedHours").toDouble(), 0, 'f', 1);
+        }
+    }
+    md << "";
+    md << "## Kala Pages (Lv.10+)";
+    for (const QVariant &sv : m_skills) {
+        const QVariantMap sm = sv.toMap();
+        if (sm.value("level").toInt() >= 10) {
+            md << QString("- **#%1** — Lv.%2").arg(sm.value("name").toString()).arg(sm.value("level").toInt());
+        }
+    }
+    md << "";
+    md << "## Earned Mudras";
+    for (const QVariant &mv : m_mudras) {
+        const QVariantMap mm = mv.toMap();
+        if (mm.value("earned").toBool()) {
+            md << QString("- **%1** — %2").arg(mm.value("title").toString(), mm.value("description").toString());
+        }
+    }
+    md << "";
+    md << "## Itihasa Chronicle";
+    for (const QVariant &cv : m_chronicleEntries) {
+        const QVariantMap cm = cv.toMap();
+        md << QString("- `%1` %2").arg(cm.value("createdDate").toString(), cm.value("line").toString());
+    }
+
+    QFile file(outPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        setErrorMessage(tr("Could not write Pustaka to %1").arg(outPath));
+        return QString();
+    }
+    file.write(md.join('\n').toUtf8());
+    file.close();
+    setStatusMessage(tr("Exported %1 to %2").arg(volTitle, outPath));
+    return outPath;
+}
+
+QString Backend::exportAdhyayaTemplate(int questId, const QString &targetPath) {
+    if (!hasUnlock(QStringLiteral("teach.export"))) {
+        setErrorMessage(tr("Teach unlocks at Rank A (or open gates in Sandbox)"));
+        return QString();
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen() || questId <= 0)
+        return QString();
+
+    QSqlQuery qq(db);
+    qq.prepare("SELECT title, quest_type, xp_reward FROM quests WHERE id = ?");
+    qq.addBindValue(questId);
+    if (!qq.exec() || !qq.next())
+        return QString();
+
+    QJsonObject root;
+    root["title"] = qq.value(0).toString();
+    root["quest_type"] = qq.value(1).toString();
+    root["xp_reward"] = qq.value(2).toInt();
+
+    QJsonArray taskArr;
+    QSqlQuery tq(db);
+    tq.prepare("SELECT t.title, c.name, t.difficulty, t.estimated_minutes "
+               "FROM tasks t JOIN categories c ON t.category_id = c.id WHERE t.quest_id = ? ORDER BY t.id ASC");
+    tq.addBindValue(questId);
+    if (tq.exec()) {
+        while (tq.next()) {
+            QJsonObject to;
+            to["title"] = tq.value(0).toString();
+            to["category"] = tq.value(1).toString();
+            to["difficulty"] = tq.value(2).toString();
+            to["estimated_minutes"] = tq.value(3).toInt();
+            taskArr.append(to);
+        }
+    }
+    root["tasks"] = taskArr;
+
+    QString outPath = targetPath.trimmed();
+    if (outPath.isEmpty()) {
+        const QString docsDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        const QString baseDir = docsDir.isEmpty() ? QDir::homePath() : docsDir;
+        QDir().mkpath(baseDir + "/LevelUp");
+        outPath = baseDir + QString("/LevelUp/adhyaya_%1.json").arg(questId);
+    }
+
+    QFile file(outPath);
+    if (!file.open(QIODevice::WriteOnly))
+        return QString();
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    file.close();
+
+    QSqlQuery mq(db);
+    mq.exec("UPDATE mudras SET earned_at = CURRENT_TIMESTAMP WHERE id = 'teach_shared' AND earned_at IS NULL");
+    evaluateMudras();
+    emit stateChanged();
+    setStatusMessage(tr("Exported Adhyaya template to %1").arg(outPath));
+    return outPath;
+}
+
+bool Backend::importAdhyayaTemplate(const QString &sourcePath) {
+    QFile file(sourcePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    const QString title = root.value("title").toString().trimmed();
+    if (title.isEmpty())
+        return false;
+
+    const int qid = addQuestArc(title, root.value("quest_type").toString("main"), root.value("xp_reward").toInt(100));
+    if (qid <= 0)
+        return false;
+
+    const QJsonArray tasks = root.value("tasks").toArray();
+    for (const QJsonValue &tv : tasks) {
+        const QJsonObject to = tv.toObject();
+        const QString spec = QString("%1 @%2 !%3 ~%4m")
+            .arg(to.value("title").toString(),
+                 to.value("category").toString("personal").toLower(),
+                 to.value("difficulty").toString("med").toLower())
+            .arg(std::max(5, to.value("estimated_minutes").toInt(25)));
+        if (addTask(spec) && !m_tasks.isEmpty()) {
+            const int tid = m_tasks.first().toMap().value("id").toInt();
+            assignTaskToQuestArc(tid, qid);
+        }
+    }
+    return true;
 }

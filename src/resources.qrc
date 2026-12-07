@@ -3,6 +3,13 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="Widget.qml">Widget.qml</file>
         <file alias="Capture.qml">Capture.qml</file>
+        <file alias="views/AudioSanctumView.qml">views/AudioSanctumView.qml</file>
+        <file alias="views/QuestsOverlay.qml">views/QuestsOverlay.qml</file>
+        <file alias="views/ReviewOverlay.qml">views/ReviewOverlay.qml</file>
+        <file alias="views/CheckinOverlay.qml">views/CheckinOverlay.qml</file>
+        <file alias="views/WalkthroughOverlay.qml">views/WalkthroughOverlay.qml</file>
+        <file alias="views/DrishtiOverlay.qml">views/DrishtiOverlay.qml</file>
+        <file alias="views/PustakaOverlay.qml">views/PustakaOverlay.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
         <file alias="components/qmldir">components/qmldir</file>

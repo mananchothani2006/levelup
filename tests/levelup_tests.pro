@@ -6,6 +6,6 @@ TEMPLATE = app
 INCLUDEPATH += ../src
 
 HEADERS += ../src/backend.h ../src/theme.h ../src/translator.h
-SOURCES += levelup_tests.cpp ../src/backend.cpp ../src/backend_audio.cpp ../src/backend_progression.cpp ../src/theme.cpp ../src/translator.cpp
+SOURCES += levelup_tests.cpp ../src/backend.cpp ../src/backend_db.cpp ../src/backend_audio.cpp ../src/backend_progression.cpp ../src/theme.cpp ../src/translator.cpp
 RESOURCES += ../src/resources.qrc
 

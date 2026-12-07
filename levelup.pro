@@ -13,6 +13,7 @@ SOURCES += \
     src/main.cpp \
     src/backend.cpp \
     src/backend_db.cpp \
+    src/backend_dhyana.cpp \
     src/backend_audio.cpp \
     src/backend_progression.cpp \
     src/theme.cpp \

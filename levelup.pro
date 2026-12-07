@@ -12,6 +12,7 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/backend.cpp \
+    src/backend_audio.cpp \
     src/theme.cpp \
     src/translator.cpp
 

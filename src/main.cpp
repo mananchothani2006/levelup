@@ -743,6 +743,104 @@ int runCli(const QStringList &args) {
         return 0;
     }
 
+    if (cmd == "playbook" || cmd == "sutra") {
+        const QString sub = (args.size() > 2 && !args.at(2).startsWith("--")) ? args.at(2).toLower() : QStringLiteral("list");
+        if (sub == "add") {
+            QString kind = QStringLiteral("actionable");
+            QString source;
+            QString guna = QStringLiteral("any");
+            QStringList pos;
+            for (int i = 3; i < args.size(); ++i) {
+                const QString a = args.at(i);
+                if (a == "--json") continue;
+                if (a == "--idea") { kind = QStringLiteral("idea"); continue; }
+                if (a == "--actionable") { kind = QStringLiteral("actionable"); continue; }
+                if (a == "--kind" && i + 1 < args.size()) { kind = args.at(++i); continue; }
+                if (a == "--source" && i + 1 < args.size()) { source = args.at(++i); continue; }
+                if (a == "--guna" && i + 1 < args.size()) { guna = args.at(++i); continue; }
+                pos.append(a);
+            }
+            if (pos.size() < 2) {
+                err << "Usage: levelup playbook add [--actionable|--idea] [--source <src>] [--guna <guna>] <title> <body> [--json]\n";
+                return 1;
+            }
+            const QString title = pos.at(0);
+            const QString body = pos.mid(1).join(' ');
+            if (!backend.addPlaybookEntry(kind, title, body, source, guna)) {
+                err << (backend.errorMessage().isEmpty() ? QStringLiteral("Could not add playbook entry") : backend.errorMessage()) << "\n";
+                return 1;
+            }
+            if (jsonMode) {
+                QJsonObject obj;
+                obj["ok"] = true;
+                obj["message"] = backend.statusMessage();
+                out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+            } else {
+                out << backend.statusMessage() << "\n";
+            }
+            return 0;
+        }
+
+        bool randomOnly = (sub == "random");
+        QString filterKind;
+        QString filterGuna;
+        for (int i = 2; i < args.size(); ++i) {
+            const QString a = args.at(i);
+            if (a == "--random") randomOnly = true;
+            else if (a == "--actionable") filterKind = QStringLiteral("actionable");
+            else if (a == "--idea") filterKind = QStringLiteral("idea");
+            else if (a == "--tamas") filterGuna = QStringLiteral("Tamas");
+            else if (a == "--rajas") filterGuna = QStringLiteral("Rajas");
+            else if (a == "--sattva") filterGuna = QStringLiteral("Sattva");
+        }
+
+        if (randomOnly) {
+            const QVariantMap tip = backend.randomPlaybookTip(filterKind, filterGuna);
+            if (jsonMode) {
+                out << QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(tip)).toJson(QJsonDocument::Compact)) << "\n";
+            } else if (tip.isEmpty()) {
+                out << "No matching playbook tips.\n";
+            } else {
+                out << "[" << tip.value("kind").toString().toUpper() << "] "
+                    << tip.value("title").toString() << " (" << tip.value("source").toString() << ")\n"
+                    << tip.value("body").toString() << "\n";
+            }
+            return 0;
+        }
+
+        QVariantList filtered;
+        for (const QVariant &v : backend.playbookEntries()) {
+            const QVariantMap em = v.toMap();
+            if (em.value("muted").toBool()) continue;
+            if (!filterKind.isEmpty() && em.value("kind").toString() != filterKind) continue;
+            if (!filterGuna.isEmpty()) {
+                const QStringList gunas = em.value("gunas").toStringList();
+                if (!gunas.contains(filterGuna, Qt::CaseInsensitive) && !gunas.contains("any", Qt::CaseInsensitive))
+                    continue;
+            }
+            filtered.append(em);
+        }
+
+        if (jsonMode) {
+            QJsonObject obj;
+            obj["guna_state"] = backend.gunaState();
+            obj["tamas_tip"] = QJsonObject::fromVariantMap(backend.tamasTip());
+            obj["entries"] = QJsonArray::fromVariantList(filtered);
+            out << QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)) << "\n";
+        } else {
+            out << "Playbook (" << filtered.size() << " entries):\n";
+            for (const QVariant &v : filtered) {
+                const QVariantMap em = v.toMap();
+                out << QString("  [%1] %2 — %3 (%4)\n")
+                    .arg(em.value("kind").toString().toUpper(),
+                         em.value("title").toString(),
+                         em.value("body").toString(),
+                         em.value("source").toString());
+            }
+        }
+        return 0;
+    }
+
     err << "Unknown command: " << cmd << "\n";
     return 1;
 }

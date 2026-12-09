@@ -4160,6 +4160,127 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
     }
 
+    void playbookLoadsSeedDeckAndSeparatesKinds()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("pb_seed.db"));
+
+        const QVariantList entries = backend.playbookEntries();
+        QVERIFY(entries.size() >= 20);
+
+        int actionableCount = 0;
+        int ideaCount = 0;
+        for (const QVariant &v : entries) {
+            const QString k = v.toMap().value("kind").toString();
+            if (k == "actionable") actionableCount++;
+            else if (k == "idea") ideaCount++;
+        }
+        QVERIFY(actionableCount >= 10);
+        QVERIFY(ideaCount >= 10);
+
+        // Fresh DB starts in Tamas (rhythmDays < 2) and mounaEnabled == false -> tamasTip populated
+        QCOMPARE(backend.gunaState(), QStringLiteral("Tamas"));
+        QVERIFY(!backend.tamasTip().isEmpty());
+        QVERIFY(!backend.tamasTip().value("id").toString().isEmpty());
+    }
+
+    void playbookRespectsMounaAndShufflesTamasTip()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("pb_mouna.db"));
+        QCOMPARE(backend.gunaState(), QStringLiteral("Tamas"));
+
+        const QString firstId = backend.tamasTip().value("id").toString();
+        QVERIFY(!firstId.isEmpty());
+
+        backend.shuffleTamasTip();
+        const QString secondId = backend.tamasTip().value("id").toString();
+        QVERIFY(!secondId.isEmpty());
+        QVERIFY(secondId != firstId);
+
+        // Enabling Mouna (unlocked via Sandbox) silences Tamas nudges
+        backend.setSandboxMode(true);
+        backend.setMounaEnabled(true);
+        QVERIFY(backend.tamasTip().isEmpty());
+
+        // Disabling Mouna restores Tamas nudge
+        backend.setMounaEnabled(false);
+        QVERIFY(!backend.tamasTip().isEmpty());
+    }
+
+    void playbookAddPinMuteDeleteAndQuickAction()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("pb_crud.db"));
+
+        QVERIFY(backend.addPlaybookEntry(
+            "actionable",
+            "Write 10-line C++ Repro",
+            "Isolate the bug in a minimal 10-line file before guessing.",
+            "Personal",
+            "Tamas",
+            "debugging",
+            10,
+            ""));
+
+        QString customId;
+        for (const QVariant &v : backend.playbookEntries()) {
+            const QVariantMap em = v.toMap();
+            if (em.value("title").toString() == "Write 10-line C++ Repro") {
+                customId = em.value("id").toString();
+                QCOMPARE(em.value("custom").toBool(), true);
+                QCOMPARE(em.value("quickActionType").toString(), QStringLiteral("dhyana"));
+                QCOMPARE(em.value("quickActionMinutes").toInt(), 10);
+                break;
+            }
+        }
+        QVERIFY(customId.startsWith("user_"));
+
+        // Pin sorts it to the top
+        QVERIFY(backend.togglePinPlaybookEntry(customId));
+        QCOMPARE(backend.playbookEntries().first().toMap().value("id").toString(), customId);
+
+        // Quick action starts a 10m timed Dhyana session
+        QVERIFY(backend.applyPlaybookQuickAction(customId));
+        QVERIFY(backend.dhyanaActive());
+        QCOMPARE(backend.dhyanaTargetSecs(), 600);
+        backend.stopSession();
+
+        // Built-in entries cannot be deleted, only muted
+        QVERIFY(!backend.deletePlaybookEntry("act_two_minute"));
+        QVERIFY(backend.toggleMutePlaybookEntry("act_two_minute"));
+        for (int i = 0; i < 20; ++i) {
+            const QVariantMap tip = backend.randomPlaybookTip("actionable", "Tamas");
+            QVERIFY(tip.value("id").toString() != "act_two_minute");
+        }
+
+        // Custom entry can be deleted
+        QVERIFY(backend.deletePlaybookEntry(customId));
+        bool stillPresent = false;
+        for (const QVariant &v : backend.playbookEntries()) {
+            if (v.toMap().value("id").toString() == customId)
+                stillPresent = true;
+        }
+        QVERIFY(!stillPresent);
+    }
+
+    void playbookMainQmlLoadsCleanly()
+    {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("pb_qml.db"));
+        QCOMPARE(backend.gunaState(), QStringLiteral("Tamas"));
+        QVERIFY(!backend.tamasTip().isEmpty());
+
+        Theme theme;
+        Translator translator;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

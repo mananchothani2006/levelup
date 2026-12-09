@@ -16,6 +16,7 @@ SOURCES += \
     src/backend_dhyana.cpp \
     src/backend_audio.cpp \
     src/backend_progression.cpp \
+    src/backend_playbook.cpp \
     src/theme.cpp \
     src/translator.cpp
 

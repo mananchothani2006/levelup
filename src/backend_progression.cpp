@@ -962,6 +962,7 @@ void Backend::setMounaEnabled(bool enabled) {
     }
     if (m_mounaEnabled)
         m_directorOffers.clear();
+    reloadPlaybook();
     emit stateChanged();
 }
 

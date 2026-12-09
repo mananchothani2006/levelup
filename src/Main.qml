@@ -27,6 +27,7 @@ ApplicationWindow {
     property bool statusDrawerVisible: false
     property bool walkthroughVisible: false
     property bool drishtiVisible: false
+    property bool playbookVisible: false
     property int walkthroughStep: 0
     property int focusPromptTaskId: -1
     property bool _switchingOverlay: false
@@ -65,8 +66,8 @@ ApplicationWindow {
         }
         return out;
     }
-    readonly property bool anyOverlayOpen: helpVisible || dhyanaVisible || nadaVisible || questsVisible || reviewVisible || checkinVisible || statusDrawerVisible || walkthroughVisible || drishtiVisible || focusPromptTaskId > 0
-    readonly property bool inputFocused: taskInput.activeFocus || questFilterInput.activeFocus || logMinutesInput.activeFocus || customMinutesInput.activeFocus || questsOverlay.newArcInput.activeFocus || reviewOverlay.reflectionInput.activeFocus || checkinOverlay.checkinIntentionInput.activeFocus || reviewOverlay.perkSkillInput.activeFocus || reviewOverlay.perkRewardInput.activeFocus || audioSanctumView.cliampUriInput.activeFocus || audioSanctumView.cliampPlaylistFilterInput.activeFocus || audioSanctumView.cliampTrackFilterInput.activeFocus || drishtiOverlay.drishtiFilterInput.activeFocus || drishtiOverlay.drishtiNameInput.activeFocus || drishtiOverlay.drishtiQueryInput.activeFocus || shakhaNameInput.activeFocus || routineTitleInput.activeFocus
+    readonly property bool anyOverlayOpen: helpVisible || dhyanaVisible || nadaVisible || questsVisible || reviewVisible || checkinVisible || statusDrawerVisible || walkthroughVisible || drishtiVisible || playbookVisible || focusPromptTaskId > 0
+    readonly property bool inputFocused: taskInput.activeFocus || questFilterInput.activeFocus || logMinutesInput.activeFocus || customMinutesInput.activeFocus || questsOverlay.newArcInput.activeFocus || reviewOverlay.reflectionInput.activeFocus || checkinOverlay.checkinIntentionInput.activeFocus || reviewOverlay.perkSkillInput.activeFocus || reviewOverlay.perkRewardInput.activeFocus || audioSanctumView.cliampUriInput.activeFocus || audioSanctumView.cliampPlaylistFilterInput.activeFocus || audioSanctumView.cliampTrackFilterInput.activeFocus || drishtiOverlay.drishtiFilterInput.activeFocus || drishtiOverlay.drishtiNameInput.activeFocus || drishtiOverlay.drishtiQueryInput.activeFocus || playbookOverlay.playbookSearchInput.activeFocus || playbookOverlay.playbookTitleInput.activeFocus || playbookOverlay.playbookBodyInput.activeFocus || playbookOverlay.playbookSourceInput.activeFocus || playbookOverlay.playbookMinsInput.activeFocus || shakhaNameInput.activeFocus || routineTitleInput.activeFocus
 
     Component.onCompleted: {
         if (!backend.walkthroughCompleted) {
@@ -104,6 +105,7 @@ ApplicationWindow {
         statusDrawerVisible = false;
         walkthroughVisible = false;
         drishtiVisible = false;
+        playbookVisible = false;
         focusPromptTaskId = -1;
         _switchingOverlay = false;
     }
@@ -124,6 +126,7 @@ ApplicationWindow {
         statusDrawerVisible = (name === "status");
         walkthroughVisible = (name === "walkthrough");
         drishtiVisible = (name === "drishti");
+        playbookVisible = (name === "playbook");
         if (name !== "focusPrompt")
             focusPromptTaskId = -1;
         _switchingOverlay = false;
@@ -138,7 +141,8 @@ ApplicationWindow {
                        || (name === "checkin" && checkinVisible)
                        || (name === "status" && statusDrawerVisible)
                        || (name === "walkthrough" && walkthroughVisible)
-                       || (name === "drishti" && drishtiVisible);
+                       || (name === "drishti" && drishtiVisible)
+                       || (name === "playbook" && playbookVisible);
         if (isCurrent)
             closeAllOverlays();
         else
@@ -154,6 +158,7 @@ ApplicationWindow {
     onStatusDrawerVisibleChanged: if (statusDrawerVisible && !_switchingOverlay) openOverlay("status")
     onWalkthroughVisibleChanged: if (walkthroughVisible && !_switchingOverlay) openOverlay("walkthrough")
     onDrishtiVisibleChanged: if (drishtiVisible && !_switchingOverlay) openOverlay("drishti")
+    onPlaybookVisibleChanged: if (playbookVisible && !_switchingOverlay) openOverlay("playbook")
     onFocusPromptTaskIdChanged: if (focusPromptTaskId > 0 && !_switchingOverlay) openOverlay("focusPrompt")
 
     readonly property var categoryOptions: Lore.isFull
@@ -512,6 +517,12 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: !win.inputFocused && !win.anyOverlayOpen
         onActivated: win.toggleOverlay("drishti")
+    }
+    Shortcut {
+        sequence: "T"
+        context: Qt.ApplicationShortcut
+        enabled: !win.inputFocused && (!win.anyOverlayOpen || win.playbookVisible)
+        onActivated: win.toggleOverlay("playbook")
     }
 
     Item {
@@ -895,6 +906,12 @@ ApplicationWindow {
                         }
 
                         LuGhostButton {
+                            id: headerPlaybookBtn
+                            text: win.width < 900 ? "T" : ("T " + Lore.t("playbook"))
+                            onClicked: win.toggleOverlay("playbook")
+                        }
+
+                        LuGhostButton {
                             text: "?"
                             onClicked: win.toggleOverlay("help")
                         }
@@ -1069,6 +1086,84 @@ ApplicationWindow {
                                 visible: backend.directorOffers.length > 0
                                 text: qsTr("[N] Dismiss")
                                 onClicked: backend.dismissDirectorOffer(0)
+                            }
+                        }
+                    }
+
+                    // Tamas Playbook Nudge Strip (silenced in Mouna mode)
+                    Rectangle {
+                        id: tamasPlaybookCard
+                        objectName: "tamasPlaybookStrip"
+                        visible: backend.gunaState === "Tamas" && !backend.mounaEnabled && backend.tamasTip && (backend.tamasTip.id || "").length > 0
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredHeight: 40
+                        color: Tokens.surface
+                        radius: Tokens.r
+                        border.color: Tokens.border
+                        border.width: 1
+
+                        Rectangle {
+                            width: 2
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            anchors.leftMargin: 6
+                            radius: 1
+                            color: Tokens.tamas
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 8
+                            spacing: 8
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: Lore.t("playbook").toUpperCase()
+                                color: Tokens.tamas
+                                font.family: Tokens.monoFont
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.alignment: Qt.AlignVCenter
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: (backend.tamasTip.title || "") + " — " + (backend.tamasTip.body || "")
+                                color: Tokens.textSecondary
+                                font.pixelSize: 12
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.toggleOverlay("playbook")
+                                }
+                            }
+
+                            LuButton {
+                                visible: backend.tamasTip && ((backend.tamasTip.quickActionType === "dhyana" && backend.tamasTip.quickActionMinutes > 0) || (backend.tamasTip.quickActionType === "quest" && (backend.tamasTip.quickActionTemplate || "").length > 0))
+                                primary: true
+                                text: backend.tamasTip.quickActionType === "dhyana"
+                                      ? qsTr("Try %1m").arg(backend.tamasTip.quickActionMinutes)
+                                      : qsTr("+ Quest")
+                                onClicked: backend.applyPlaybookQuickAction(backend.tamasTip.id)
+                            }
+
+                            LuGhostButton {
+                                text: qsTr("Shuffle")
+                                onClicked: backend.shuffleTamasTip()
+                            }
+
+                            LuGhostButton {
+                                text: qsTr("T")
+                                onClicked: win.toggleOverlay("playbook")
                             }
                         }
                     }
@@ -2501,6 +2596,7 @@ ApplicationWindow {
                                             { key: "M",             desc: qsTr("Open Adhyayas (Main Arcs) & Margdarshak") },
                                             { key: "Y  /  N",       desc: qsTr("Accept (Y) or dismiss (N) Margdarshak offer") },
                                             { key: "W",             desc: qsTr("Open Samiksha (Review), Dvara (Trials), Puraskara (Perks)") },
+                                            { key: "T",             desc: qsTr("Open Playbook (Sutra) field manual & Tamas tips") },
                                             { key: "I",             desc: qsTr("Open Status & Kala (Skills) drawer") },
                                             { key: "Shift+R",       desc: qsTr("Toggle today as Khali (Rest Day) in Laya") },
                                             { key: "R  /  ?  /  Q", desc: qsTr("Refresh (R), Help (?), Quit (Q)") }
@@ -3165,6 +3261,12 @@ ApplicationWindow {
         // Drishti Quick-Switcher Overlay (V)
         DrishtiOverlay {
             id: drishtiOverlay
+            win: win
+        }
+
+        // Playbook / Sutra Overlay (T / H)
+        PlaybookOverlay {
+            id: playbookOverlay
             win: win
         }
 

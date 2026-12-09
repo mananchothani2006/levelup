@@ -317,6 +317,7 @@ void Backend::refresh() {
     evaluateMudras();
     evaluateDiscoveries(false);
     syncPustakas();
+    reloadPlaybook();
     if (m_mounaEnabled) {
         m_directorOffers.clear();
     }

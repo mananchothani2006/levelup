@@ -35,7 +35,10 @@
     "routines":      { "full": "Dinacharya",     "light": "Routines" },
     "seals":         { "full": "Mudra",          "light": "Seals" },
     "book":          { "full": "Pustaka",        "light": "Book" },
-    "quiet_mode":    { "full": "Mouna",          "light": "Quiet mode" }
+    "quiet_mode":    { "full": "Mouna",          "light": "Quiet mode" },
+    "playbook":      { "full": "Sutra",          "light": "Playbook" },
+    "playbook_act":  { "full": "Upaya",          "light": "Actionables" },
+    "playbook_idea": { "full": "Vichara",        "light": "Ideas & Quotes" }
   },
   "categories": {
     "Academics":   { "full": "hetu",       "light": "academics",  "school": "Hetu",       "meaning": "Logic and reasoning" },
@@ -97,7 +100,8 @@
         { "term": "Dinacharya",  "plain": "Routines",     "meaning": "Daily or weekday recurring tasks that quietly lapse if skipped" },
         { "term": "Mudra",       "plain": "Seals",        "meaning": "Milestone stamps earned for craft and consistency" },
         { "term": "Pustaka",     "plain": "Book",         "meaning": "Assembled chronicle volume unlocked at Rank S" },
-        { "term": "Mouna",       "plain": "Quiet mode",   "meaning": "Option to silence the Margdarshak entirely" }
+        { "term": "Sutra",       "plain": "Playbook",     "meaning": "Field manual of actionable tactics (Upaya) and mindset ideas (Vichara) (shortcut T)" },
+        { "term": "Mouna",       "plain": "Quiet mode",   "meaning": "Option to silence the Margdarshak and Tamas nudges" }
       ]
     }
   ]

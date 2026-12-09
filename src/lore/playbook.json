@@ -1,0 +1,287 @@
+[
+  {
+    "id": "act_two_minute",
+    "kind": "actionable",
+    "title": "The Two-Minute Rule",
+    "body": "Scale the task down until it takes two minutes or less. Don't 'write the report'—open the file and write one ugly sentence. Starting is the hardest transition; let momentum do the rest.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "starting"],
+    "quickAction": { "type": "dhyana", "minutes": 2 }
+  },
+  {
+    "id": "act_eat_that_frog",
+    "kind": "actionable",
+    "title": "Eat That Frog First",
+    "body": "Pick the single hardest, most important quest on your list—the one you are most likely to procrastinate on—and start it before checking messages or clearing trivia.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Tamas", "Sattva"],
+    "tags": ["inertia", "priority"],
+    "quickAction": { "type": "dhyana", "minutes": 15 }
+  },
+  {
+    "id": "act_swiss_cheese",
+    "kind": "actionable",
+    "title": "Swiss-Cheese the Task",
+    "body": "Poke one tiny, five-minute hole in a big intimidating project. Rename a file, outline three bullets, or run the build. One hole breaks the psychological wall.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "overwhelmed"],
+    "quickAction": { "type": "dhyana", "minutes": 5 }
+  },
+  {
+    "id": "act_do_something",
+    "kind": "actionable",
+    "title": "The 'Do Something' Principle",
+    "body": "Stop waiting to feel inspired. Commit to one tiny physical action right now; action creates momentum, and momentum creates motivation.",
+    "source": "The Subtle Art · Mark Manson",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "starting"],
+    "quickAction": { "type": "dhyana", "minutes": 5 }
+  },
+  {
+    "id": "act_implementation_intention",
+    "kind": "actionable",
+    "title": "Implementation Intention",
+    "body": "Replace vague plans with a concrete trigger: 'At [TIME], in [PLACE], I will do [ONE SPECIFIC STEP] for 10 minutes.' Ambiguity fuels procrastination.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas", "Sattva"],
+    "tags": ["starting", "clarity"],
+    "quickAction": { "type": "quest", "template": "10m concrete start on top priority !easy ~10m" }
+  },
+  {
+    "id": "act_environment_friction",
+    "kind": "actionable",
+    "title": "Add Friction to Distraction",
+    "body": "Close YouTube, log out of feeds, and put your phone in another room for the next 20 minutes. Make the good action one click away and the distraction three steps away.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas", "Rajas"],
+    "tags": ["distraction", "focus"],
+    "quickAction": { "type": "dhyana", "minutes": 20 }
+  },
+  {
+    "id": "act_80_20_cut",
+    "kind": "actionable",
+    "title": "The 80/20 Ruthless Cut",
+    "body": "Look at your active list. Circle the 1–2 quests that actually move the needle today, and consciously give yourself permission to ignore the rest until those are touched.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Tamas", "Rajas"],
+    "tags": ["overwhelmed", "priority"]
+  },
+  {
+    "id": "act_single_handle",
+    "kind": "actionable",
+    "title": "Single-Handle One Task",
+    "body": "Close every tab and window unrelated to one single quest. Switching tabs costs up to 20 minutes of recovery; finish or timebox this one piece before touching anything else.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Rajas", "Sattva"],
+    "tags": ["distraction", "focus"],
+    "quickAction": { "type": "dhyana", "minutes": 24 }
+  },
+  {
+    "id": "act_ugly_draft",
+    "kind": "actionable",
+    "title": "5-Minute Ugly Draft",
+    "body": "Give yourself explicit permission to produce garbage for 5 minutes. No editing, no refactoring, no second-guessing. You can always refine a bad page; you cannot edit a blank one.",
+    "source": "Craft Practice",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "perfectionism"],
+    "quickAction": { "type": "dhyana", "minutes": 5 }
+  },
+  {
+    "id": "act_next_physical_action",
+    "kind": "actionable",
+    "title": "Name the Next Physical Action",
+    "body": "If a quest feels heavy, it's probably a project disguised as a task. Rewrite it as a single physical verb: 'Open X and read section 1' instead of 'Work on X'.",
+    "source": "Getting Things Done · David Allen",
+    "gunas": ["Tamas"],
+    "tags": ["overwhelmed", "clarity"],
+    "quickAction": { "type": "quest", "template": "Define next physical step for stuck task !easy ~5m" }
+  },
+  {
+    "id": "act_never_miss_twice",
+    "kind": "actionable",
+    "title": "Never Miss Twice",
+    "body": "Missing once is an accident; missing twice is the start of a new habit. Even a 5-minute token session today keeps your identity and rhythm intact.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "rhythm"],
+    "quickAction": { "type": "dhyana", "minutes": 5 }
+  },
+  {
+    "id": "act_boredom_sit",
+    "kind": "actionable",
+    "title": "Sit With Boredom for 3 Minutes",
+    "body": "When the urge to open YouTube hits, don't fight it—just delay it. Sit quietly for 3 minutes with zero input. Usually the craving peaks and dissolves on its own.",
+    "source": "Deep Work · Cal Newport",
+    "gunas": ["Tamas", "Rajas"],
+    "tags": ["distraction", "inertia"],
+    "quickAction": { "type": "dhyana", "minutes": 3 }
+  },
+  {
+    "id": "act_prep_workbench",
+    "kind": "actionable",
+    "title": "Reset the Workbench",
+    "body": "Clear your desk, close stray terminals, and leave only the one file or notebook open that you need next. A clean starting surface removes half the resistance.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Tamas", "Sattva"],
+    "tags": ["starting", "clarity"],
+    "quickAction": { "type": "quest", "template": "Clear desk and open only the next work file !easy ~5m" }
+  },
+  {
+    "id": "act_capture_open_loop",
+    "kind": "actionable",
+    "title": "Dump Every Open Loop",
+    "body": "Your mind is for having ideas, not holding them. Take 3 minutes to type every nagging thought into LevelUp so your working memory stops spinning.",
+    "source": "Getting Things Done · David Allen",
+    "gunas": ["Rajas", "Tamas"],
+    "tags": ["overwhelmed", "clarity"],
+    "quickAction": { "type": "dhyana", "minutes": 3 }
+  },
+  {
+    "id": "act_scheduled_break",
+    "kind": "actionable",
+    "title": "Step Away Without a Screen",
+    "body": "In Rajas overdrive, pushing harder degrades quality. Stand up, drink water, and walk away from every screen for 10 minutes—or mark today as a Rest Day (Shift+R).",
+    "source": "Deep Work · Cal Newport",
+    "gunas": ["Rajas"],
+    "tags": ["overdrive", "recovery"],
+    "quickAction": { "type": "quest", "template": "10m screen-free walk and water @health !easy ~10m" }
+  },
+  {
+    "id": "act_shutdown_ritual",
+    "kind": "actionable",
+    "title": "Clean Shutdown Ritual",
+    "body": "Before stopping work, write down tomorrow's first 15-minute quest and close your tools cleanly. Tomorrow's self will start in 10 seconds instead of wandering.",
+    "source": "Deep Work · Cal Newport",
+    "gunas": ["Sattva", "Rajas"],
+    "tags": ["clarity", "overdrive"],
+    "quickAction": { "type": "quest", "template": "Write tomorrow's first 15m quest and close workspace !easy ~5m" }
+  },
+  {
+    "id": "idea_systems_goals",
+    "kind": "idea",
+    "title": "Systems Over Goals",
+    "body": "You do not rise to the level of your goals. You fall to the level of your systems.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["any"],
+    "tags": ["perspective", "rhythm"]
+  },
+  {
+    "id": "idea_action_precedes_motivation",
+    "kind": "idea",
+    "title": "Action Precedes Motivation",
+    "body": "Action isn't just the effect of motivation; it's also the cause of it. Waiting to feel ready is just procrastination wearing a reasonable mask.",
+    "source": "Mark Manson",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "perspective"]
+  },
+  {
+    "id": "idea_votes_for_identity",
+    "kind": "idea",
+    "title": "Every Action Is a Vote",
+    "body": "Every small action you take is a vote for the type of person you wish to become. No single instance transforms you, but the votes compound.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas", "Sattva"],
+    "tags": ["perspective", "rhythm"]
+  },
+  {
+    "id": "idea_worst_use_of_time",
+    "kind": "idea",
+    "title": "Don't Polish the Unnecessary",
+    "body": "One of the very worst uses of time is to do something very well that need not be done at all.",
+    "source": "Eat That Frog! · Brian Tracy",
+    "gunas": ["Rajas", "any"],
+    "tags": ["priority", "overwhelmed"]
+  },
+  {
+    "id": "idea_choose_your_struggle",
+    "kind": "idea",
+    "title": "Choose Your Struggle",
+    "body": "Everything worthwhile has a tax of discomfort. The real question isn't what you want to enjoy—it's what pain you are willing to sustain.",
+    "source": "The Subtle Art · Mark Manson",
+    "gunas": ["Tamas", "any"],
+    "tags": ["perspective", "inertia"]
+  },
+  {
+    "id": "idea_youtube_illusion",
+    "kind": "idea",
+    "title": "Information Is Not Action",
+    "body": "Watching another video about productivity feels like progress while keeping you safe from the friction of actual work. You already know enough to take the next step.",
+    "source": "Craft Practice",
+    "gunas": ["Tamas"],
+    "tags": ["distraction", "inertia"]
+  },
+  {
+    "id": "idea_valley_of_disappointment",
+    "kind": "idea",
+    "title": "The Plateau of Latent Potential",
+    "body": "Work isn't wasted just because you don't see results yet—it's simply being stored. Ice doesn't melt at 31 degrees, then suddenly gives way at 32.",
+    "source": "Atomic Habits · James Clear",
+    "gunas": ["Tamas", "Sattva"],
+    "tags": ["perspective", "rhythm"]
+  },
+  {
+    "id": "idea_impediment_is_way",
+    "kind": "idea",
+    "title": "The Obstacle Becomes the Way",
+    "body": "The impediment to action advances action. What stands in the way becomes the way.",
+    "source": "Meditations · Marcus Aurelius",
+    "gunas": ["Tamas", "any"],
+    "tags": ["perspective", "inertia"]
+  },
+  {
+    "id": "idea_suffer_in_imagination",
+    "kind": "idea",
+    "title": "Imagined Weight",
+    "body": "We suffer more often in imagination than in reality. Almost every dreaded task feels lighter two minutes after you actually touch it.",
+    "source": "Letters · Seneca",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "overwhelmed"]
+  },
+  {
+    "id": "idea_right_to_work",
+    "kind": "idea",
+    "title": "Right to the Work, Not the Fruit",
+    "body": "You have a right to the work itself, never to its outcomes. Detaching from the result frees your hands to do clean work right now.",
+    "source": "Bhagavad Gita",
+    "gunas": ["Rajas", "Sattva", "Tamas"],
+    "tags": ["perspective", "overdrive"]
+  },
+  {
+    "id": "idea_clarity_matters",
+    "kind": "idea",
+    "title": "Clarity Excludes",
+    "body": "Clarity about what matters provides clarity about what does not. Saying no to good distractions is how great work gets finished.",
+    "source": "Deep Work · Cal Newport",
+    "gunas": ["Rajas", "Sattva"],
+    "tags": ["focus", "priority"]
+  },
+  {
+    "id": "idea_resistance_compass",
+    "kind": "idea",
+    "title": "Resistance Points North",
+    "body": "The more important a call or action is to your growth, the more Resistance you will feel toward it. Fear and inertia are often a compass, not a stop sign.",
+    "source": "The War of Art · Steven Pressfield",
+    "gunas": ["Tamas"],
+    "tags": ["inertia", "perspective"]
+  },
+  {
+    "id": "idea_boredom_doorway",
+    "kind": "idea",
+    "title": "Boredom Is the Doorway",
+    "body": "If you reach for a feed the instant a pause appears, your mind loses the tolerance required for deep work. Boredom is the quiet hallway leading into flow.",
+    "source": "Deep Work · Cal Newport",
+    "gunas": ["Tamas", "Rajas"],
+    "tags": ["distraction", "focus"]
+  },
+  {
+    "id": "idea_enough_today",
+    "kind": "idea",
+    "title": "Sustainable Pace Wins",
+    "body": "A calm 2-hour day repeated for a year beats a heroic 12-hour sprint followed by a week of burnout. Protect the rhythm, not the heroics.",
+    "source": "Craft Practice",
+    "gunas": ["Rajas", "Sattva"],
+    "tags": ["overdrive", "rhythm"]
+  }
+]

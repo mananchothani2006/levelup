@@ -124,6 +124,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool pustakaUnlocked READ pustakaUnlocked NOTIFY stateChanged)
     Q_PROPERTY(QVariantList pustakas READ pustakas NOTIFY stateChanged)
 
+    // Playbook (Sutra): Field manual & Tamas inertia nudges
+    Q_PROPERTY(QVariantList playbookEntries READ playbookEntries NOTIFY playbookChanged)
+    Q_PROPERTY(QVariantMap tamasTip READ tamasTip NOTIFY playbookChanged)
+
     // Dhyana Audio Sanctum: Dual Cliamp + Blanket Integration
     Q_PROPERTY(QString activeAudioApp READ activeAudioApp WRITE setActiveAudioApp NOTIFY audioChanged)
     Q_PROPERTY(bool syncAudioWithDhyana READ syncAudioWithDhyana WRITE setSyncAudioWithDhyana NOTIFY audioChanged)
@@ -264,6 +268,10 @@ public:
     int earnedMudraCount() const { return m_earnedMudraCount; }
     bool pustakaUnlocked() const;
     QVariantList pustakas() const { return m_pustakas; }
+
+    // Playbook getters
+    QVariantList playbookEntries() const { return m_playbookEntries; }
+    QVariantMap tamasTip() const { return m_tamasTip; }
     Q_INVOKABLE bool recordChronicleEvent(const QString &eventType, const QVariantMap &context = {});
     Q_INVOKABLE bool deleteSkill(int skillId);
 
@@ -410,6 +418,15 @@ public:
     Q_INVOKABLE QString exportAdhyayaTemplate(int questId, const QString &targetPath = QString());
     Q_INVOKABLE bool importAdhyayaTemplate(const QString &sourcePath);
 
+    // Playbook (Sutra) actions
+    Q_INVOKABLE QVariantMap randomPlaybookTip(const QString &kind = QString(), const QString &guna = QString(), const QString &excludeId = QString());
+    Q_INVOKABLE void shuffleTamasTip();
+    Q_INVOKABLE bool togglePinPlaybookEntry(const QString &entryId);
+    Q_INVOKABLE bool toggleMutePlaybookEntry(const QString &entryId);
+    Q_INVOKABLE bool addPlaybookEntry(const QString &kind, const QString &title, const QString &body, const QString &source = QString(), const QString &guna = QStringLiteral("any"), const QString &tags = QString(), int quickDhyanaMins = 0, const QString &quickQuestTemplate = QString());
+    Q_INVOKABLE bool deletePlaybookEntry(const QString &entryId);
+    Q_INVOKABLE bool applyPlaybookQuickAction(const QString &entryId);
+
     // Git hook helpers (opt-in only)
     static bool installGitHook(const QString &repoPath, QString *messageOut = nullptr);
     static bool removeGitHook(const QString &repoPath, QString *messageOut = nullptr);
@@ -437,6 +454,7 @@ signals:
     void dhyanaChanged();
     void audioChanged();
     void themeSettingsChanged();
+    void playbookChanged();
     void questCompletedMoment(int xpGained, bool rankedUp);
     void gateCeremonyTriggered(const QString &toRank, const QString &pigmentId);
     void pustakaSceneTriggered(int volume);
@@ -466,6 +484,7 @@ private:
     void unlockGateRewards(const QString &toRank);
     int countedGateSecsForRequired(int requiredSecs) const;
     void loadChronicleEntries();
+    void reloadPlaybook();
     void refreshPhase3State(const QMap<QString, int> &attrMap, const Modifiers &mods);
     void refreshQuestArcsAndDirector(const QMap<QString, int> &attrMap, const Modifiers &mods);
     QString effectiveRankForLevel(int level) const;
@@ -549,6 +568,8 @@ private:
     bool m_notificationsEnabled = true;
     int m_notifiedDhyanaSessionId = -1;
     QVariantList m_chronicleEntries;
+    QVariantList m_playbookEntries;
+    QVariantMap m_tamasTip;
 
     // Dhyana Audio Sanctum state (Cliamp + Blanket)
     QTimer m_audioPollTimer;

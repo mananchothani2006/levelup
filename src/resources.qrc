@@ -10,6 +10,7 @@
         <file alias="views/WalkthroughOverlay.qml">views/WalkthroughOverlay.qml</file>
         <file alias="views/DrishtiOverlay.qml">views/DrishtiOverlay.qml</file>
         <file alias="views/PustakaOverlay.qml">views/PustakaOverlay.qml</file>
+        <file alias="views/PlaybookOverlay.qml">views/PlaybookOverlay.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
         <file alias="components/qmldir">components/qmldir</file>
@@ -19,6 +20,7 @@
         <file alias="components/QuestSyntax.js">components/QuestSyntax.js</file>
         <file alias="lore/default.json">lore/default.json</file>
         <file alias="lore/chronicle_templates.json">lore/chronicle_templates.json</file>
+        <file alias="lore/playbook.json">lore/playbook.json</file>
         <file alias="audio/tanpura_pluck.wav">audio/tanpura_pluck.wav</file>
         <file alias="components/LuButton.qml">components/LuButton.qml</file>
         <file alias="components/LuGhostButton.qml">components/LuGhostButton.qml</file>

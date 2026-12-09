@@ -456,6 +456,34 @@ bool Backend::runMigrations() {
         return false;
     }
 
+    // Playbook (Sutra): user-authored entries and pin/mute state
+    if (!q.exec("CREATE TABLE IF NOT EXISTS playbook_entries ("
+                "  id TEXT PRIMARY KEY,"
+                "  kind TEXT CHECK(kind IN ('actionable','idea')) NOT NULL DEFAULT 'actionable',"
+                "  title TEXT NOT NULL,"
+                "  body TEXT NOT NULL,"
+                "  source TEXT DEFAULT 'Personal',"
+                "  gunas TEXT DEFAULT 'any',"
+                "  tags TEXT DEFAULT '',"
+                "  quick_action_type TEXT DEFAULT '',"
+                "  quick_action_minutes INTEGER NOT NULL DEFAULT 0,"
+                "  quick_action_template TEXT DEFAULT '',"
+                "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                ");")) {
+        setErrorMessage(tr("Migration error on playbook_entries: %1").arg(q.lastError().text()));
+        return false;
+    }
+
+    if (!q.exec("CREATE TABLE IF NOT EXISTS playbook_state ("
+                "  entry_id TEXT PRIMARY KEY,"
+                "  pinned INTEGER NOT NULL DEFAULT 0,"
+                "  muted INTEGER NOT NULL DEFAULT 0,"
+                "  last_shown_date TEXT DEFAULT ''"
+                ");")) {
+        setErrorMessage(tr("Migration error on playbook_state: %1").arg(q.lastError().text()));
+        return false;
+    }
+
     if (q.exec("SELECT key, value FROM app_settings;")) {
         while (q.next()) {
             const QString key = q.value(0).toString();
